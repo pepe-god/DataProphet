@@ -1,3 +1,4 @@
+import contextlib
 import csv
 import logging
 import time
@@ -44,13 +45,20 @@ class SearchService(BaseService):
 
         start = time.monotonic()
         count = 0
-        with open(filename, "w", encoding="utf-8", newline="") as f:
-            writer = csv.writer(f)
-            writer.writerow(DB_FIELDS_LIST)
-            for batch in self.iter_query("FULLDATA", query, tuple(params)):
-                for row in batch:
-                    writer.writerow([csv_cell(row.get(field, "")) for field in DB_FIELDS_LIST])
-                    count += 1
+        try:
+            with open(filename, "w", encoding="utf-8", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow(DB_FIELDS_LIST)
+                for batch in self.iter_query("FULLDATA", query, tuple(params)):
+                    for row in batch:
+                        writer.writerow([csv_cell(row.get(field, "")) for field in DB_FIELDS_LIST])
+                        count += 1
+        except BaseException:
+            # Yarım dosya PII taşır ve eksik olduğu halde tam sanılabilir.
+            restrict_file(filename)
+            with contextlib.suppress(OSError):
+                filename.unlink()
+            raise
         duration = time.monotonic() - start
         restrict_file(filename)
 

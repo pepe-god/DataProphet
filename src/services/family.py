@@ -44,7 +44,7 @@ class FamilyService(BaseService):
             res = self.execute_query("GSMDATA", "SELECT GSM FROM `140gsm` WHERE TC = %s", (tc,))
             return [str(row["GSM"]) for row in res if row["GSM"]]
         except Exception as e:
-            logging.debug(f"GSM çekme hatası ({tc}): {e}")
+            logging.warning(f"GSM verisi alınamadı ({mask_tc(tc)}): {e}")
             return []
 
     def get_relatives(self, criteria: str, params: tuple) -> list[Person]:

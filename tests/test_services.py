@@ -1,13 +1,65 @@
+import contextlib
 import os
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from src.services.base import (
     BaseService,
+    QueryError,
     build_parent_criteria,
     build_query_condition,
 )
+
+
+class _FakeCursor:
+    def __init__(self, batches, fail_on_fetch=False):
+        self._batches = list(batches)
+        self._fail_on_fetch = fail_on_fetch
+        self.closed = False
+
+    def execute(self, query, params):
+        self.query = query
+
+    def fetchmany(self, size):
+        if self._fail_on_fetch:
+            raise RuntimeError("sürücü koptu")
+        return self._batches.pop(0) if self._batches else []
+
+    def close(self):
+        self.closed = True
+
+
+class _FakeConn:
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    def cursor(self, **_kwargs):
+        return self._cursor
+
+
+class TestIterQuery(unittest.TestCase):
+    def _service(self, cursor):
+        service = BaseService()
+        cm = contextlib.nullcontext(_FakeConn(cursor))
+        patcher = patch.object(BaseService, "_get_connection", return_value=cm)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return service
+
+    def test_consumer_error_is_not_wrapped_as_query_error(self):
+        cursor = _FakeCursor([[{"TC": "1"}]])
+        with self.assertRaises(ValueError):
+            for _ in self._service(cursor).iter_query("FULLDATA", "SELECT 1"):
+                raise ValueError("yazma hatası")
+        self.assertTrue(cursor.closed)
+
+    def test_driver_error_becomes_query_error(self):
+        cursor = _FakeCursor([], fail_on_fetch=True)
+        with self.assertRaises(QueryError):
+            list(self._service(cursor).iter_query("FULLDATA", "SELECT 1"))
+        self.assertTrue(cursor.closed)
 
 
 class TestBuildQueryCondition(unittest.TestCase):

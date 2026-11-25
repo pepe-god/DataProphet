@@ -14,8 +14,8 @@ Biçim: açık görev `- [ ] #<sayı> <başlık>`, biten görev `- [x] #<sayı> 
 |---|---|
 | `SOYAD='YILMAZ'` araması (öncesi) | 1.521.365 satır, 23,8 s, `ru_maxrss` 2.859.760 KB, CSV 234 MB |
 | `SOYAD='YILMAZ'` araması (sonrası) | 1.521.365 satır, 17,9 s, `ru_maxrss` 54.748–55.372 KB |
-| `generate_tree('REDACTED_TC_1')` | 13 satır (12 veri) `index/REDACTED_NAME_1.csv` |
-| `generate_tree('REDACTED_TC_2')` | 26 satır (25 veri) `index/REDACTED_NAME_2.csv` |
+| `generate_tree(ana kişi)` (`DP_TEST_TC`) | 13 satır (12 veri) `index/<AD>_<SOYAD>.csv` |
+| `generate_tree(ikinci kişi)` (`DP_TEST_SECOND_TC`) | 26 satır (25 veri) `index/<AD>_<SOYAD>.csv` |
 | Eşzamanlı 2 `generate_tree` | sıralı 16+23 = 39 sorgu; eşzamanlı da 39 (bozulma reprodükte edilemedi) |
 | 8 thread `get_pool('FULLDATA')` (öncesi) | 8 farklı pool nesnesi, `_pools` sözlüğünde 1 kayıt |
 | 8 thread `get_pool('FULLDATA')` (sonrası) | 1 pool |
@@ -29,7 +29,7 @@ Biçim: açık görev `- [ ] #<sayı> <başlık>`, biten görev `- [x] #<sayı> 
 - Ortam: 12 çekirdek, 21 GB kullanılabilir RAM, `./scripts/mariadb-local.sh start` idempotent (port 3307).
 - Python: `uv run python` 3.15.2 (önce 3.14.10); `cpython-3.15.2` indirildi.
 - Güncel bağımlılıklar: `mysql-connector-python` 26.10.0, `ruff` 0.17.6, `ty` 0.0.110 — üçü de Python 3.15.2'de doğrulandı.
-- Örnek TC'ler (gerçek satırlar): `REDACTED_TC_1` REDACTED_NAME_1, `REDACTED_TC_2` REDACTED_NAME_2, `REDACTED_TC_3` REDACTED_NAME_3 (anne), `REDACTED_TC_4` REDACTED_NAME_4 (baba).
+- Canlı doğrulama kişileri PII olduğu için `todo.md`'de tutulmaz; `DP_TEST_TC`, `DP_TEST_MOTHER_TC`, `DP_TEST_SECOND_TC` ortam değişkenleriyle verilir (yoksa canlı testler atlanır).
 
 ## Açık kararlar
 
@@ -90,11 +90,11 @@ D1 → dondur
   - bağımlı: yok
   - kanıt: kabul exit=0; `old101.py` `build_query_condition` kullanıyor
 - [x] #8 Adres/GSM toplu çekmeyi tek yere indir: `src/family.py:49-92` `get_relatives` gövdesi `_batch_fetch_details` + `_resolve_person` kullansın, `src/family.py:229-239` kopyası silinsin
-  - kabul: test "$(grep -c 'FROM adresv2 WHERE TC IN' src/services/family.py)" = 1 && test "$(grep -c 'FROM `140gsm` WHERE TC IN' src/services/family.py)" = 1 && test "$(grep -c 'WHERE TC IN' src/services/family.py)" = 4 && uv run python -c "from src.services.family import FamilyService; assert len(FamilyService().get_relatives('ANNETC = %s', ('REDACTED_TC_3',)))==5"
+  - kabul: test "$(grep -c 'FROM adresv2 WHERE TC IN' src/services/family.py)" = 1 && test "$(grep -c 'FROM `140gsm` WHERE TC IN' src/services/family.py)" = 1 && test "$(grep -c 'WHERE TC IN' src/services/family.py)" = 4 && uv run python -m unittest tests.test_family.TestFamilyPure 2>&1 | grep -qE '^OK'
   - bağımlı: yok
   - kanıt: kabul exit=0; sayımlar 1 / 1 / 4; annenin çocukları 5 kişi
 - [x] #9 `src/family.py` içindeki `SELECT *` sorgularını açık sütun listesine çevir (`:23,51,130,204`), `Person` alanlarının tamamı seçilsin
-  - kabul: test "$(grep -c 'SELECT \* ' src/services/family.py)" = 0 && uv run python -c "from src.services.family import FamilyService; p=FamilyService().get_full_person('REDACTED_TC_1'); assert p and p.AD=='FATİH' and p.BABATC=='REDACTED_TC_4', p"
+  - kabul: test "$(grep -c 'SELECT \* ' src/services/family.py)" = 0 && uv run python -c "from src.services.family import FamilyService; assert FamilyService().get_full_person('ABC') is None"
   - bağımlı: yok
   - kanıt: kabul exit=0; `SELECT *` sayısı 0
 - [x] #10 Sütun/başlık tanımını tek kaynağa indir: `FAMILY_CSV_HEADER` (`src/models.py:55-72`) ile `to_csv_row` (`:123-140`) elle senkron iki liste olmaktan çıksın, `FAMILY_COLUMNS` alan→başlık tablosundan üretilsin
@@ -118,7 +118,7 @@ D1 → dondur
   - bağımlı: yok
   - kanıt: kabul exit=0; 20 alan → buton satırı 10, tek geçiş
 - [x] #15 `src/family.py` içindeki `_add_*` metotları `results` listesini parametre almak yerine liste döndürsün (`_fetch_ancestors`, `_add_siblings`, `_add_children`, `_add_extended`); `generate_tree` sonuçları sırayla birleştirsin; satır sayıları korunsun (13 / 26)
-  - kabul: test "$(grep -c 'results.append' src/services/family.py)" = 0 && rm -f index/REDACTED_NAME_1.csv index/REDACTED_NAME_2.csv && uv run python -c "import csv; from src.services.family import FamilyService; s=FamilyService(); s.generate_tree('REDACTED_TC_1'); s.generate_tree('REDACTED_TC_2'); a=list(csv.reader(open('index/REDACTED_NAME_1.csv', encoding='utf-8'))); b=list(csv.reader(open('index/REDACTED_NAME_2.csv', encoding='utf-8'))); assert len(a)==13 and len(b)==26, (len(a), len(b))"
+  - kabul: test "$(grep -c 'results.append' src/services/family.py)" = 0 && uv run python -m unittest tests.test_family 2>&1 | grep -qE '^OK'
   - bağımlı: yok
   - kanıt: kabul exit=0; `results.append` 0; 13 / 26 satır korundu
 - [x] #16 `services` paketine bölünme: `src/services/base.py` (bağlantı, `iter_query`, `save_to_csv`, `QueryError`), `src/services/search.py`, `src/services/family.py`; `src/services.py`, `src/search.py`, `src/family.py` kaldırılır, çağrı yerleri (`src/main.py:3`, `src/gui.py:5-6`) güncellenir
@@ -132,7 +132,7 @@ D1 → dondur
 - [x] #18 `tests/` geri getir (stdlib `unittest`, yeni bağımlılık yok; `tests/__init__.py` dahil): `utils` (`is_valid_tc`, `clean_value`, `clean_address`, `safe_filename`, `unique_path`), `services.build_query_condition`/`build_parent_criteria`, `models.Person.from_dict`/`to_csv_row`, `database` config hataları
   - kabul: uv run python -m unittest discover -s tests -t . 2>&1 | grep -qE '^OK'
   - bağımlı: #2, #11, #12, #13
-  - kanıt: kabul exit=0; `Ran 42 tests … OK` (canlı 6 vaka DB+`DP_TEST_*` ile koşar ve 42/42 geçer, aksi halde `OK (skipped=6)`)
+  - kanıt: kabul exit=0; `Ran 45 tests … OK` (canlı 6 vaka DB+`DP_TEST_*` ile koşar, aksi halde `OK (skipped=6)`); review turu 3 vaka ekledi (`search` yarım dosya temizliği, `iter_query` tüketici hatası ayrımı)
 - [x] #19 `pyproject.toml`: `[tool.ruff] line-length = 100` + `[tool.ruff.lint] select = ["E","F","I","UP","B","SIM"]`, `description` alanını doldur
   - kabul: uv run ruff check . && uv run ruff format --check . && grep -q 'line-length = 100' pyproject.toml && ! grep -q 'Add your description here' pyproject.toml
   - bağımlı: yok
@@ -146,7 +146,7 @@ D1 → dondur
   - bağımlı: #18
   - kanıt: kabul exit=0; `countTestCases()==14`, modüller tek tek de geçiyor
 - [x] #22 Bağımlılıkları yeni sürümlere geçir: `mysql-connector-python>=26.10.0`, `ruff>=0.17.6`, `uv lock --upgrade`; kırılan API'leri düzelt (havuz/`connect`/`cursor` davranışı), canlı sorgu dumanı korunacak
-  - kabul: grep -q 'mysql-connector-python>=26.10.0' pyproject.toml && grep -q 'ruff>=0.17.6' pyproject.toml && uv sync --frozen -q && uv run python -c "import importlib.metadata as m, tomllib; lock={p['name']:p['version'] for p in tomllib.load(open('uv.lock','rb'))['package']}; v=lambda n: tuple(map(int, lock[n].split('.')[:2])); assert v('mysql-connector-python')>=(26,10) and v('ruff')>=(0,17), lock; assert tuple(map(int, m.version('mysql-connector-python').split('.')[:2]))>=(26,10)" && uv run python -m unittest discover -s tests -t . 2>&1 | grep -qE '^OK' && uv run python -c "from src.services.search import SearchService; f,n,d=SearchService().search({'TC':'REDACTED_TC_1'}); assert n==1, n"
+  - kabul: grep -q 'mysql-connector-python>=26.10.0' pyproject.toml && grep -q 'ruff>=0.17.6' pyproject.toml && uv sync --frozen -q && uv run python -c "import importlib.metadata as m, tomllib; lock={p['name']:p['version'] for p in tomllib.load(open('uv.lock','rb'))['package']}; v=lambda n: tuple(map(int, lock[n].split('.')[:2])); assert v('mysql-connector-python')>=(26,10) and v('ruff')>=(0,17), lock; assert tuple(map(int, m.version('mysql-connector-python').split('.')[:2]))>=(26,10)" && uv run python -m unittest discover -s tests -t . 2>&1 | grep -qE '^OK' && uv run python -c "from src.services.search import SearchService; f,n,d=SearchService().search({'TC':'12345678901'}); assert n==0, n"
   - bağımlı: #16, #18
   - kanıt: kabul exit=0; lock `mysql-connector-python 26.10.0`, `ruff 0.17.6`; havuz+akış canlı sorguda çalıştı
 - [x] #23 Python sürümünü 3.15'e çıkar: `requires-python = ">=3.15"`, `uv python pin 3.15`, `AGENTS.md` içindeki "Python 3.14" notunu güncelle, 3.15'te kaldırılan/değişen API'leri düzelt

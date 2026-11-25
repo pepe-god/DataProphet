@@ -1,5 +1,6 @@
 import csv
 import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,7 +28,20 @@ class TestSearchErrorPath(unittest.TestCase):
                 self.assertRaises(QueryError),
             ):
                 SearchService().search({"TC": TC})
-            self.assertTrue(fake_csv.exists())
+            self.assertFalse(fake_csv.exists())
+
+    def test_successful_search_restricts_file_permissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "search_izin.csv"
+            with (
+                patch("src.services.search.unique_path", return_value=out),
+                patch(
+                    "src.services.base.BaseService.iter_query",
+                    return_value=iter([[{"TC": "1"}]]),
+                ),
+            ):
+                SearchService().search({"TC": "1"})
+            self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
 
 
 class TestSearchCsvEscaping(unittest.TestCase):

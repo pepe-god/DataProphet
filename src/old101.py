@@ -350,12 +350,6 @@ def process_tc_number(tc_no):
             INDEX_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
             filename = str(unique_path(INDEX_DIR / f"{main_person_name}.csv"))
 
-            if os.path.exists(filename) and not messagebox.askyesno(
-                "Dosya Var", f"{filename} zaten var. Üzerine yazmak istiyor musunuz?"
-            ):
-                messagebox.showinfo("İptal", "İşlem iptal edildi.")
-                return
-
             with open(filename, "w", encoding="utf-8", newline="") as file:
                 writer = csv.writer(file)
                 writer.writerow(CSV_HEADER_TREE)

@@ -3,12 +3,21 @@ import csv
 import logging
 import os
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, NoReturn
 
 from ..database import DatabaseProvider
 from ..utils import is_valid_tc, restrict_file
 
 WHERE_PARENTS = "ANNETC = %s OR BABATC = %s"
+
+
+def _raise_query_error(
+    query: str, exc: Exception, *, section: str = "", level: int = logging.WARNING
+) -> NoReturn:
+    """Sorgu hatasını loglar ve `QueryError` olarak yeniden fırlatır."""
+    prefix = f"[{section}] " if section else ""
+    logging.log(level, f"{prefix}Sorgu hatası: {exc}\nSorgu: {query}")
+    raise QueryError(f"{prefix}sorgu hatası: {exc}\nSorgu: {query}") from exc
 
 
 def build_query_condition(field: str, value: str) -> str:
@@ -62,9 +71,12 @@ class BaseService:
                     cursor.execute(query, params)
                     return cursor.fetchall()
             except Exception as e:
-                level = logging.ERROR if section == "FULLDATA" else logging.WARNING
-                logging.log(level, f"[{section}] Sorgu hatası: {e}\nSorgu: {query}")
-                raise QueryError(f"[{section}] sorgu hatası: {e}\nSorgu: {query}") from e
+                _raise_query_error(
+                    query,
+                    e,
+                    section=section,
+                    level=logging.ERROR if section == "FULLDATA" else logging.WARNING,
+                )
 
     def execute_query_with_conn(self, conn, query: str, params: tuple = ()) -> list[dict]:
         if not conn:
@@ -74,30 +86,41 @@ class BaseService:
                 cursor.execute(query, params)
                 return cursor.fetchall()
         except Exception as e:
-            logging.warning(f"Sorgu hatası: {e}\nSorgu: {query}")
-            raise QueryError(f"sorgu hatası: {e}\nSorgu: {query}") from e
+            _raise_query_error(query, e)
 
     def iter_query(self, section: str, query: str, params: tuple = (), batch_size: int = 5000):
         """Sorgu sonucunu belleğe tamamını almadan parti parti üretir."""
         with self._get_connection(section) as conn:
-            cursor = None
+            # buffered=False: 108M satırlık tabloda tüm sonucu RAM'e almamak için
+            cursor = conn.cursor(dictionary=True, buffered=False)
             try:
-                # buffered=False: 108M satırlık tabloda tüm sonucu RAM'e almamak için
-                cursor = conn.cursor(dictionary=True, buffered=False)
-                cursor.execute(query, params)
+                try:
+                    cursor.execute(query, params)
+                except Exception as e:
+                    _raise_query_error(
+                        query,
+                        e,
+                        section=section,
+                        level=logging.ERROR if section == "FULLDATA" else logging.WARNING,
+                    )
                 while True:
-                    batch = cursor.fetchmany(batch_size)
+                    try:
+                        batch = cursor.fetchmany(batch_size)
+                    except Exception as e:
+                        # Yalnız sürücü hatası QueryError'a dönüşür; tüketici
+                        # (CSV yazımı) hataları olduğu gibi yukarı çıkar.
+                        _raise_query_error(
+                            query,
+                            e,
+                            section=section,
+                            level=logging.ERROR if section == "FULLDATA" else logging.WARNING,
+                        )
                     if not batch:
                         break
                     yield batch
-            except Exception as e:
-                level = logging.ERROR if section == "FULLDATA" else logging.WARNING
-                logging.log(level, f"[{section}] Sorgu hatası: {e}\nSorgu: {query}")
-                raise QueryError(f"[{section}] sorgu hatası: {e}\nSorgu: {query}") from e
             finally:
-                if cursor is not None:
-                    with contextlib.suppress(Exception):
-                        cursor.close()
+                with contextlib.suppress(Exception):
+                    cursor.close()
 
     def save_to_csv(
         self,
@@ -109,12 +132,18 @@ class BaseService:
         parent = os.path.dirname(filename)
         if parent:
             os.makedirs(parent, exist_ok=True)
-        with open(filename, "w", encoding="utf-8", newline="") as f:
-            writer = csv.writer(f)
-            writer.writerow(header)
-            writer.writerows(rows)
-        if metadata:
-            self._write_metadata(filename, metadata)
+        try:
+            with open(filename, "w", encoding="utf-8", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow(header)
+                writer.writerows(rows)
+            if metadata:
+                self._write_metadata(filename, metadata)
+        except BaseException:
+            restrict_file(filename)
+            with contextlib.suppress(OSError):
+                os.remove(filename)
+            raise
         restrict_file(filename)
         return filename
 
