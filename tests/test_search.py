@@ -3,6 +3,7 @@ import os
 import stat
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -167,9 +168,10 @@ class TestSearchErrorPath(unittest.TestCase):
                     side_effect=RuntimeError("bağlantı yok"),
                 ),
                 patch("src.services.search.unique_path", return_value=fake_csv),
-                self.assertRaises(QueryError),
+                self.assertRaises(QueryError) as raised,
             ):
                 SearchService().search({"TC": TC})
+            self.assertIn("bağlantı yok", str(raised.exception))
             self.assertFalse(fake_csv.exists())
 
     def test_successful_search_restricts_file_permissions(self):

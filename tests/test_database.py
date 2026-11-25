@@ -1,6 +1,7 @@
 import configparser
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -32,11 +33,15 @@ class _ProviderTestCase(unittest.TestCase):
         self._saved_pools = DatabaseProvider._pools
         self._saved_config = DatabaseProvider._config
         self._saved_config_path = DatabaseProvider._config_path
+        self._saved_config_lock = DatabaseProvider._config_lock
+        self._saved_pools_lock = DatabaseProvider._pools_lock
 
         # İzole et: canlı DB testlerinden kalan havuz/önbellek sonucu etkilemesin.
         DatabaseProvider._pools = {}
         DatabaseProvider._config = None
         DatabaseProvider._config_path = None
+        DatabaseProvider._config_lock = threading.Lock()
+        DatabaseProvider._pools_lock = threading.Lock()
 
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -51,6 +56,8 @@ class _ProviderTestCase(unittest.TestCase):
         DatabaseProvider._pools = self._saved_pools
         DatabaseProvider._config = self._saved_config
         DatabaseProvider._config_path = self._saved_config_path
+        DatabaseProvider._config_lock = self._saved_config_lock
+        DatabaseProvider._pools_lock = self._saved_pools_lock
 
     def write_config(self, name="test.ini", body=None):
         path = self.tmpdir / name
