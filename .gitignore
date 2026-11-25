@@ -12,6 +12,7 @@ ENV/
 config.ini
 src/config.ini
 .secrets.baseline
+db/
 
 # Çıktı dosyaları (Soy ağaçları ve aramalar)
 index/
