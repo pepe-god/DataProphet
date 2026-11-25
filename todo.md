@@ -19,6 +19,8 @@ Biçim: açık görev `- [ ] #<sayı> <başlık>`, biten görev `- [x] #<sayı> 
 | Eşzamanlı 2 `generate_tree` | sıralı 16+23 = 39 sorgu; eşzamanlı da 39 (bozulma reprodükte edilemedi) |
 | 8 thread `get_pool('FULLDATA')` (öncesi) | 8 farklı pool nesnesi, `_pools` sözlüğünde 1 kayıt |
 | 8 thread `get_pool('FULLDATA')` (sonrası) | 1 pool |
+| Test kapsamı (`coverage --branch`, 236 test) | 653 stmt, 158 dal, %100 |
+| Mutasyon skoru (cosmic-ray, tam tur) | 495/497 öldürüldü, %99,6; 2 eşdeğer mutant |
 | Aynı saniyede 2 arama (öncesi) | aynı dosya adı `index/search_20261125_145451.csv`; 210 satırlık sonucun üzerine 1 satırlık yazıldı |
 
 - `CINSIYET` yalnızca `Erkek` (55.853.117) / `Kadın` (52.718.715); boş yok.
@@ -181,6 +183,38 @@ D1 → dondur
   - kabul: grep -q '109m' README.md && grep -q 'scripts/mariadb-local.sh' README.md && grep -q 'unittest' README.md && grep -q 'ty check' README.md
   - bağımlı: #23, #25
   - kanıt: kabul exit=0; çalıştırma, yerel DB, çıktılar ve geliştirme bölümleri eklendi
+- [x] #31 Kapsam ölçümü ve eşik: dev bağımlılığına `coverage>=7.17.5`; `pyproject.toml` içinde `[tool.coverage.run]` (`branch = true`, `source = ["src"]`, dondurulmuş `old101.py`/giriş `main.py`/`__main__.py` omit) ve `[tool.coverage.report]` (`fail_under = 90`, `show_missing = true`); CI'da kapsam adımı
+  - kabul: uv run python -m coverage run -m unittest discover -s tests -t . && uv run python -m coverage report --fail-under=90
+  - bağımlı: #21
+  - kanıt: kabul exit=0; 236 test (2 canlı skip), dal kapsamı %100 (653 stmt/158 dal, eksik satır yok); CI'da "Testler ve kapsam" adımı
+- [x] #32 Mutasyon altyapısı: dev bağımlılığına `cosmic-ray>=8.9.0`; `scripts/mutation.py` geçici kopyada (kirli ağaç bırakmaz) modül başına oturum açar, hedefli `unittest` çalıştırır, anotasyon `BitOr` mutantlarını eşdeğer sayar, modül/toplam skor basar ve eşik altında `exit=1` verir (`--module`, `--threshold`)
+  - kabul: uv run python scripts/mutation.py --module src/utils.py --threshold 0
+  - bağımlı: #31
+  - kanıt: kabul exit=0; `src/utils.py` 67 mutant (66 öldürülen / 1 eşdeğer hayatta, %98,5); anotasyon `BitOr` mutantları filtrelendi; geçici kopya silindi, çalışma ağacı değişmedi
+- [x] #33 Aile servisi testleri: `FamilyService` DB'siz (sahte `execute_query`/bağlantı) test edilsin — tam kişi + cache, adres/GSM hata yolu, akraba/ata/çocuk/torun/üvey etiketleri, geniş aile, `generate_tree` satır sayısı/başlık/CSV adı; canlı DB gerekmesin
+  - kabul: uv run python -m coverage run --branch -m unittest tests.test_family && uv run python -m coverage report --include='src/services/family.py' --fail-under=90
+  - bağımlı: #31
+  - kanıt: kabul exit=0; 217 stmt/86 dal %100 (ölü `if not all_tcs` dalı kaldırıldı); 42+ DB'siz test
+- [x] #34 GUI işleyici testleri: `tk` görüntüsü olmadan `object.__new__` + sahte widget'larla `_on_search_click` (boş/`%` onayı red-kabul), `_run_search` (başarı/hata/500k uyarısı/`_set_idle`), `_run_family`, `_set_busy`/`_set_idle`, `destroy` kapsansın
+  - kabul: uv run python -m coverage run --branch -m unittest tests.test_gui && uv run python -m coverage report --include='src/gui.py' --fail-under=75
+  - bağımlı: #31
+  - kanıt: kabul exit=0; 121 stmt/14 dal %100; 25 test gerçek Tk açmadan çalışıyor
+- [x] #35 Veritabanı havuzu testleri: `MySQLConnectionPool` sahte; `INT_PARAMS` dönüşümü, yol başına config/pool cache'i, eksik bölüm, havuz kurulum hatası → `ConnectionError` + log, `get_connection`, kilit içi ikinci kontrol
+  - kabul: uv run python -m coverage run --branch -m unittest tests.test_database && uv run python -m coverage report --include='src/database.py' --fail-under=95
+  - bağımlı: #31
+  - kanıt: kabul exit=0; 57 stmt/10 dal %100; 18 test
+- [x] #36 Base/Search testleri: bağlantı yok/hata, `execute_query` hata düzeyi, `iter_query` execute hatası, `save_to_csv` metadata ve satır hatasında dosya temizliği + `0600`, `search` `LIMIT %s` ve boş koşul SQL'i
+  - kabul: uv run python -m coverage run --branch -m unittest tests.test_services tests.test_search && uv run python -m coverage report --include='src/services/base.py,src/services/search.py' --fail-under=95
+  - bağımlı: #31
+  - kanıt: kabul exit=0; 158 stmt/32 dal %100; cursor anahtar parametreleri, varsayılan batch 5000, log düzeyi (literal + dinamik FULLDATA), yaş/yıl ayrımı, mevcut dizin, tam süre ölçümü ve boş koşul sırası dahil 80 test
+- [x] #37 Mutasyon skoru: hayatta kalan gerçek mutantlar için test ekle; eşdeğer olanları (anotasyon `BitOr`, 10.000 sınırı gibi) gerekçesiyle belgele; tam tur `--threshold 85` altına düşmesin
+  - kabul: uv run python scripts/mutation.py --threshold 85
+  - bağımlı: #33, #34, #35, #36
+  - kanıt: kabul exit=0; tam tur 495/497 öldürüldü, 2 hayatta, 0 zaman aşımı, %99,6 (eşik %85). Kalan 2 eşdeğer: `utils.is_valid_tc` `tc != "00000000000"` → `>` (11 haneli `isdigit` dizelerde sıralama aynı sonucu verir) ve `models.to_csv_row` `field == "GSM"` → `is` (alan, `FAMILY_COLUMNS` sabitindeki aynı `str` nesnesi). Anotasyon `BitOr` mutantları Python 3.15'te çalışma zamanında değerlendirilmediği için script tarafından elenir. Zayıf dilimler: base/search/family/gui %100; utils %98,5, models %95,5.
+- [x] #38 CI ve dokümantasyon: CI'ya kapsam + mutasyon adımları; README'ye kapsam/mutasyon komutları; `todo.md` ölçüm tablosuna kapsam ve mutasyon skoru satırları
+  - kabul: grep -q 'coverage report' .github/workflows/ci.yml && grep -q 'scripts/mutation.py' .github/workflows/ci.yml && grep -q 'mutation' README.md && grep -q 'Mutasyon skoru' todo.md
+  - bağımlı: #31, #32, #37
+  - kanıt: kabul exit=0. CI'da `coverage report --fail-under=90` ve `scripts/mutation.py --threshold 85` adımları var; README Geliştirme bölümü komutları ve eşdeğer mutant gerekçesini belgeliyor; ölçüm tablosuna %100 kapsam ve %99,6 mutasyon satırları eklendi.
 
 ## Sıra
 
@@ -194,8 +228,12 @@ D1 → dondur
 8. #24 (tip denetimi; ruff yeşilken tip hatası yakaladığı kanıtlandı)
 9. #25 → #27 → #26 → #28 (yapılandırma, zaman aşımı, satır sınırı, CSV kaçışı)
 10. #30 → #29 (dokümantasyon, sonra CI)
+11. #31 → #32 (kapsam ölçümü, sonra mutasyon altyapısı)
+12. #33, #34, #35, #36 (bağımsız test kümeleri; her biri kendi kapsam eşiğini kanıtlar)
+13. #37 → #38 (mutasyon skoru, CI/dokümantasyon)
 
 ## Doğrulama
 
 - Her görevde `kabul:` komutu birebir çalıştırılır; çıktı `- kanıt:` satırına yazılır. Son tam tur: 30/30 `exit=0` (`/tmp/gates_final.txt`).
 - Ek duman: `./scripts/mariadb-local.sh start` (3307), `uv run data` ile GUI, `uv run ty check src`, değişen her sorgu için `EXPLAIN` (`type=ALL` kabul edilemez, 108M satır).
+- Test kalitesi turu: `#31`–`#38` kabul komutları sırayla; son tam turda kapsam `fail_under=90`, mutasyon `--threshold 85` ve `uv run python -m unittest discover -s tests -t .` birlikte `exit=0`.

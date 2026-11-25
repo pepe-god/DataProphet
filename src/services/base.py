@@ -141,8 +141,9 @@ class BaseService:
                 self._write_metadata(filename, metadata)
         except BaseException:
             restrict_file(filename)
-            with contextlib.suppress(OSError):
-                os.remove(filename)
+            for stray in (filename, f"{filename}.meta.txt"):
+                with contextlib.suppress(OSError):
+                    os.remove(stray)
             raise
         restrict_file(filename)
         return filename

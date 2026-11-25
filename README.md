@@ -47,6 +47,16 @@ uv run ruff check .            # lint (E,F,I,UP,B,SIM)
 uv run ruff format --check .   # biçim
 uv run ty check src            # tip denetimi
 uv run python -m unittest discover -s tests -t .
+
+# Kapsam (dondurulmuş old101/main hariç, dal kapsamı, eşik %90)
+uv run python -m coverage run -m unittest discover -s tests -t .
+uv run python -m coverage report --fail-under=90
+
+# Mutasyon testi (geçici kopyada; ağaç kirletilmez, eşik %85)
+uv run python scripts/mutation.py --threshold 85
+uv run python scripts/mutation.py --module src/services/search.py --show-survivors
 ```
 
 Testler stdlib `unittest` kullanır; canlı veritabanına ihtiyaç duyan vakalar DB yoksa atlanır. Canlı vakalar gerçek TC taşımaz: `DP_TEST_TC`, `DP_TEST_MOTHER_TC`, `DP_TEST_SECOND_TC` ortam değişkenleri verilmedikçe `skip` olur (aile satır sayıları bu üç kayda göre beklenir).
+
+Mutasyon testi `cosmic-ray` kullanır. `src/utils.py`, `models.py`, `paths.py`, `database.py`, `services/*.py` ve GUI'nin davranış işleyicileri mutate edilir; anotasyonlardaki `str | None` gibi `BitOr` mutantları Python 3.15'te çalışma zamanında değerlendirilmediği için eşdeğer sayılıp elenir. Skor hedefi `%85`; altında komut `exit=1` verir.

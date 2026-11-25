@@ -89,4 +89,4 @@ class DatabaseProvider:
     @classmethod
     def get_connection(cls, section: str):
         pool = cls.get_pool(section)
-        return pool.get_connection() if pool else None
+        return pool.get_connection()

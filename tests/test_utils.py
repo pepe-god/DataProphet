@@ -1,8 +1,20 @@
+import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from src.utils import clean_address, clean_value, is_valid_tc, safe_filename, unique_path
+from src.utils import (
+    clean_address,
+    clean_value,
+    csv_cell,
+    is_valid_tc,
+    mask_tc,
+    restrict_file,
+    safe_filename,
+    unique_path,
+)
 
 
 class TestIsValidTc(unittest.TestCase):
@@ -16,16 +28,31 @@ class TestIsValidTc(unittest.TestCase):
         self.assertFalse(is_valid_tc(""))
         self.assertFalse(is_valid_tc(None))
 
+    def test_length_boundaries(self):
+        self.assertFalse(is_valid_tc("1234567890"))
+        self.assertTrue(is_valid_tc("12345678901"))
+        self.assertFalse(is_valid_tc("123456789012"))
 
-class TestCleanValue(unittest.TestCase):
-    def test_yok_variants(self):
-        self.assertEqual(clean_value("YOK"), "")
-        self.assertEqual(clean_value("Yok"), "Yok")
+    def test_all_zero_is_invalid_but_other_zeros_are_valid(self):
+        self.assertFalse(is_valid_tc("00000000000"))
+        self.assertTrue(is_valid_tc("00000000001"))
+        self.assertTrue(is_valid_tc("10000000000"))
 
-    def test_none_and_blank(self):
-        self.assertEqual(clean_value(" None "), "")
-        self.assertEqual(clean_value("   "), "")
-        self.assertEqual(clean_value(None), "")
+    def test_all_zero_built_at_runtime_is_invalid(self):
+        # Karşılaştırma değer üzerinden olmalı: eşit değerli farklı bir str
+        # nesnesi "00000000000" ile aynı kabul edilmemeli.
+        class Tcless(str):
+            __slots__ = ()
+
+        all_zero = Tcless("00000000000")
+        self.assertIsNot(all_zero, "00000000000")
+        self.assertFalse(is_valid_tc(all_zero))
+
+    def test_whitespace_and_signed_values_are_invalid(self):
+        self.assertFalse(is_valid_tc(" 1234567890"))
+        self.assertFalse(is_valid_tc("12345678901 "))
+        self.assertFalse(is_valid_tc("+1234567890"))
+        self.assertFalse(is_valid_tc("-1234567890"))
 
 
 class TestCleanAddress(unittest.TestCase):
@@ -39,13 +66,119 @@ class TestCleanAddress(unittest.TestCase):
             "ATATÜRK MAH. 123",
         )
 
+    def test_three_tokens_are_left_untouched(self):
+        self.assertEqual(clean_address("A B C"), "A B C")
+
+    def test_four_tokens_keep_only_first(self):
+        self.assertEqual(clean_address("A B C D"), "A")
+
+    def test_surrounding_whitespace_is_stripped(self):
+        self.assertEqual(clean_address("  A B C  "), "A B C")
+        self.assertEqual(clean_address("   "), "")
+
+
+class TestCleanValue(unittest.TestCase):
+    def test_yok_variants(self):
+        self.assertEqual(clean_value("YOK"), "")
+        self.assertEqual(clean_value("Yok"), "Yok")
+
+    def test_none_and_blank(self):
+        self.assertEqual(clean_value(" None "), "")
+        self.assertEqual(clean_value("   "), "")
+        self.assertEqual(clean_value(None), "")
+
+    def test_repeated_yok_words_are_empty(self):
+        self.assertEqual(clean_value("YOK YOK"), "")
+        self.assertEqual(clean_value("  YOK   YOK  "), "")
+
+    def test_yok_mixed_with_other_words_is_kept(self):
+        self.assertEqual(clean_value("YOK 5"), "YOK 5")
+        self.assertEqual(clean_value("5 YOK"), "5 YOK")
+
+    def test_non_string_values_are_stringified(self):
+        self.assertEqual(clean_value(0), "0")
+        self.assertEqual(clean_value(False), "False")
+
+
+class TestMaskTc(unittest.TestCase):
+    def test_short_and_missing_values_are_fully_masked(self):
+        self.assertEqual(mask_tc(None), "***")
+        self.assertEqual(mask_tc(""), "***")
+        self.assertEqual(mask_tc(0), "***")
+        self.assertEqual(mask_tc("1234"), "***")
+
+    def test_five_characters_is_the_boundary(self):
+        self.assertEqual(mask_tc("12345"), "123*****45")
+
+    def test_eleven_digit_tc(self):
+        self.assertEqual(mask_tc("12345678901"), "123*****01")
+
+    def test_non_string_values_are_masked(self):
+        self.assertEqual(mask_tc(12345678901), "123*****01")
+
+
+class TestCsvCell(unittest.TestCase):
+    def test_every_formula_prefix_is_escaped(self):
+        self.assertEqual(csv_cell("=SUM(A1)"), "'=SUM(A1)")
+        self.assertEqual(csv_cell("+5"), "'+5")
+        self.assertEqual(csv_cell("-5"), "'-5")
+        self.assertEqual(csv_cell("@cmd"), "'@cmd")
+
+    def test_plain_values_are_not_escaped(self):
+        self.assertEqual(csv_cell("ALİ"), "ALİ")
+        self.assertEqual(csv_cell("A=B"), "A=B")
+
+    def test_value_is_cleaned_before_escaping(self):
+        self.assertEqual(csv_cell(None), "")
+        self.assertEqual(csv_cell("YOK"), "")
+        self.assertEqual(csv_cell(" =1 "), "'=1")
+
+
+class TestRestrictFile(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = Path(self._tmp.name) / "pii.csv"
+        self.path.write_text("gizli", encoding="utf-8")
+
+    def test_chmod_is_called_with_owner_only_mode(self):
+        with mock.patch("src.utils.os.chmod") as chmod:
+            restrict_file(self.path)
+        chmod.assert_called_once_with(self.path, 0o600)
+
+    def test_real_file_mode_is_owner_only(self):
+        restrict_file(self.path)
+        self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
+
+    def test_chmod_errors_are_suppressed(self):
+        with mock.patch("src.utils.os.chmod", side_effect=OSError("yok")):
+            restrict_file(self.path)
+
 
 class TestSafeFilename(unittest.TestCase):
     def test_replaces_path_and_control_characters(self):
         self.assertEqual(safe_filename("A/B:C"), "A_B_C")
+        self.assertEqual(safe_filename("a\\b"), "a_b")
+        self.assertEqual(safe_filename('a*b?c"d<e>f|g'), "a_b_c_d_e_f_g")
+
+    def test_control_characters_are_replaced(self):
+        self.assertEqual(safe_filename("a\x00b"), "a_b")
+        self.assertEqual(safe_filename("a\x1fb"), "a_b")
+
+    def test_unicode_is_preserved(self):
+        self.assertEqual(safe_filename("çğıöşü.csv"), "çğıöşü.csv")
+
+    def test_whitespace_is_stripped(self):
+        self.assertEqual(safe_filename("  rapor.csv  "), "rapor.csv")
 
     def test_empty_name_falls_back(self):
         self.assertEqual(safe_filename(""), "dosya")
+        self.assertEqual(safe_filename("   "), "dosya")
+
+    def test_contiguous_unsafe_characters_collapse_to_one_underscore(self):
+        self.assertEqual(safe_filename("///"), "_")
+        self.assertEqual(safe_filename("a///b"), "a_b")
+        self.assertNotEqual(safe_filename("///"), "dosya")
 
 
 class TestUniquePath(unittest.TestCase):
@@ -65,6 +198,47 @@ class TestUniquePath(unittest.TestCase):
 
         (self.dir / "x_2.csv").write_text("ikinci", encoding="utf-8")
         self.assertEqual(unique_path(target), self.dir / "x_3.csv")
+
+    def test_suffix_is_appended_to_stem_not_last_component(self):
+        target = self.dir / "x.tar.gz"
+        target.write_text("ilk", encoding="utf-8")
+        self.assertEqual(unique_path(target), self.dir / "x.tar_2.gz")
+
+    def test_suffixless_collision(self):
+        target = self.dir / "rapor"
+        target.write_text("ilk", encoding="utf-8")
+        self.assertEqual(unique_path(target), self.dir / "rapor_2")
+
+    def test_exhaustion_raises_after_all_candidates_taken(self):
+        target = self.dir / "x.csv"
+        with (
+            mock.patch.object(Path, "exists", return_value=True),
+            self.assertRaises(RuntimeError) as raised,
+        ):
+            unique_path(target)
+        self.assertIn("x.csv", str(raised.exception))
+
+    def _patch_exists_except(self, free: Path):
+        """Dosya sistemi yerine yalnız `free` adının boş olduğunu bildirir."""
+
+        def fake_exists(self: Path) -> bool:
+            return Path(self) != free
+
+        return mock.patch.object(Path, "exists", fake_exists)
+
+    def test_last_number_before_the_limit_is_a_candidate(self):
+        target = self.dir / "x.csv"
+        free = self.dir / "x_9999.csv"
+        with self._patch_exists_except(free):
+            self.assertEqual(unique_path(target), free)
+
+    def test_candidate_number_ten_thousand_is_never_tried(self):
+        target = self.dir / "x.csv"
+        with (
+            self._patch_exists_except(self.dir / "x_10000.csv"),
+            self.assertRaises(RuntimeError),
+        ):
+            unique_path(target)
 
 
 if __name__ == "__main__":

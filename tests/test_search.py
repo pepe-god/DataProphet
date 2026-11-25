@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from src.models import DB_FIELDS_LIST
 from src.services.base import QueryError
 from src.services.search import SearchService
 from tests import TEST_TC, _live_ready
@@ -14,6 +15,7 @@ TC = TEST_TC
 _DB_UP = _live_ready()
 _SKIP = "canlı MariaDB ve DP_TEST_TC yok"
 
+HEADER = list(DB_FIELDS_LIST)
 
 class TestSearchErrorPath(unittest.TestCase):
     def test_connection_failure_raises_query_error_without_live_db(self):
@@ -42,6 +44,7 @@ class TestSearchErrorPath(unittest.TestCase):
             ):
                 SearchService().search({"TC": "1"})
             self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
+
 
 
 class TestSearchCsvEscaping(unittest.TestCase):

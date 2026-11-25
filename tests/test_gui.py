@@ -1,8 +1,89 @@
 import importlib
 import sys
 import unittest
+from unittest.mock import Mock, patch
 
+from src.gui import STATUS_READY, DataProphetApp
 from src.models import SEARCH_FIELDS_MAP
+
+VALID_TC = "12345678901"
+
+
+class FakeRoot:
+    """mainloop/after yerine çağrıları kaydeden sahte kök pencere."""
+
+    def __init__(self):
+        self.after_calls = []
+        self.events = []
+
+    def after(self, delay, callback):
+        self.after_calls.append((delay, callback))
+
+    def mainloop(self):
+        self.events.append("mainloop")
+
+    def run_pending(self):
+        pending, self.after_calls = self.after_calls, []
+        for _, callback in pending:
+            callback()
+        return len(pending)
+
+
+class FakeEntry:
+    def __init__(self, value=""):
+        self.value = value
+
+    def get(self):
+        return self.value
+
+
+class FakeButton:
+    def __init__(self):
+        self.states = []
+
+    def config(self, **kwargs):
+        self.states.append(kwargs["state"])
+
+    @property
+    def state(self):
+        return self.states[-1] if self.states else None
+
+
+class FakeVar:
+    def __init__(self, value=""):
+        self.value = value
+
+    def set(self, value):
+        self.value = value
+
+    def get(self):
+        return self.value
+
+
+class FakeExecutor:
+    def __init__(self):
+        self.submitted = []
+        self.shutdowns = []
+
+    def submit(self, fn, *args):
+        self.submitted.append((fn, args))
+
+    def shutdown(self, wait=True):
+        self.shutdowns.append(wait)
+
+
+class GuiTestCase(unittest.TestCase):
+    def make_app(self, entries=None, family_value=""):
+        app = object.__new__(DataProphetApp)
+        app.root = FakeRoot()
+        app.executor = FakeExecutor()
+        app.search_service = Mock()
+        app.search_entries = {} if entries is None else entries
+        app.family_entry = FakeEntry(family_value)
+        app.search_button = FakeButton()
+        app.family_button = FakeButton()
+        app.status_var = FakeVar(STATUS_READY)
+        return app
 
 
 class TestGuiLayout(unittest.TestCase):

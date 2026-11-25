@@ -18,8 +18,6 @@ class FamilyService(BaseService):
             return self._person_cache[tc]
 
         with self._get_connection("FULLDATA") as conn:
-            if not conn:
-                return None
             res = self.execute_query_with_conn(
                 conn,
                 f"SELECT {', '.join(DB_FIELDS_LIST)} FROM `109m` WHERE TC = %s",
@@ -80,14 +78,11 @@ class FamilyService(BaseService):
             f"SELECT TC, ANNETC, BABATC FROM `109m` WHERE TC IN ({ph})",
             tuple(all_tcs),
         )
-        parent_map: dict[str, dict] = {r["TC"]: r for r in parent_data}
+        parent_map: dict[str, dict] = {str(r["TC"]): r for r in parent_data}
         for r in parent_data:
             for gt_tc in [r["ANNETC"], r["BABATC"]]:
                 if is_valid_tc(gt_tc):
                     all_tcs.append(gt_tc)
-
-        if not all_tcs:
-            return []
 
         ph2 = ",".join(["%s"] * len(all_tcs))
         res = self.execute_query(
@@ -193,9 +188,13 @@ class FamilyService(BaseService):
             tuple(tcs),
         )
         addr_map = {str(r["TC"]): r["GUNCELADRES"] for r in addr_res}
-        gsm_res = self.execute_query(
-            "GSMDATA", f"SELECT TC, GSM FROM `140gsm` WHERE TC IN ({ph})", tuple(tcs)
-        )
+        try:
+            gsm_res = self.execute_query(
+                "GSMDATA", f"SELECT TC, GSM FROM `140gsm` WHERE TC IN ({ph})", tuple(tcs)
+            )
+        except Exception:
+            logging.warning("GSMDATA sorgusu başarısız; GSM numaraları atlandı")
+            gsm_res = []
         for r in gsm_res:
             tc = str(r["TC"])
             if r["GSM"]:

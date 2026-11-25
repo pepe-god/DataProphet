@@ -23,3 +23,8 @@ index/
 .idea/
 .ruff_cache/
 *.pytest_cache/
+
+# Test/kapsam ve mutasyon çıktıları
+.coverage
+.coverage.*
+*.sqlite

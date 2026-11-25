@@ -25,5 +25,9 @@ jobs:
         run: uv run ruff format --check .
       - name: Tip denetimi
         run: uv run ty check src
-      - name: Testler
-        run: uv run python -m unittest discover -s tests -t .
+      - name: Testler ve kapsam
+        run: |
+          uv run python -m coverage run -m unittest discover -s tests -t .
+          uv run python -m coverage report --fail-under=90
+      - name: Mutasyon testi
+        run: uv run python scripts/mutation.py --threshold 85
