@@ -22,6 +22,12 @@ Biçim: açık görev `- [ ] #<sayı> <başlık>`, biten görev `- [x] #<sayı> 
 | Test kapsamı (`coverage --branch`, 236 test) | 653 stmt, 158 dal, %100 |
 | Mutasyon skoru (cosmic-ray, tam tur) | 495/497 öldürüldü, %99,6; 2 eşdeğer mutant |
 | Aynı saniyede 2 arama (öncesi) | aynı dosya adı `index/search_20261125_145451.csv`; 210 satırlık sonucun üzerine 1 satırlık yazıldı |
+| SQL enjeksiyon yüzeyi | `_build_conditions({'TC = %s OR 1=1 --':'x'})` → `TC = %s OR 1=1 -- = %s` |
+| DEBUG log PII | `_build_conditions({'TC':'12345678901'})` → `  [Kriter] TC: 12345678901` |
+| CSV oluşum izni | `save_to_csv` dosyası `0o100644` açılıyor, `0600` yalnız yazım sonrası |
+| Havuz önbelleği | `DATAPROPHET_CONFIG` değişince 2. havuz açılmıyor (`call_count=1`) |
+| `unique_path` yarışı | 8 eşzamanlı çağrı → 1 benzersiz ad |
+| Mutasyon skoru boş sonuç | `_score({}) == 100.0`; `_score({'incompetent':10,'killed':1}) == 100.0` (hedef 9,1) |
 
 - `CINSIYET` yalnızca `Erkek` (55.853.117) / `Kadın` (52.718.715); boş yok.
 - `OLUMTARIHI = 'YOK'` gerçek bir işaret değeri; `utils.clean_value` sadece tam eşleşmeyi boşa çeviriyor (`'Yok'` → `'Yok'`).
@@ -216,6 +222,73 @@ D1 → dondur
   - bağımlı: #31, #32, #37
   - kanıt: kabul exit=0. CI'da `coverage report --fail-under=90` ve `scripts/mutation.py --threshold 85` adımları var; README Geliştirme bölümü komutları ve eşdeğer mutant gerekçesini belgeliyor; ölçüm tablosuna %100 kapsam ve %99,6 mutasyon satırları eklendi.
 
+## Yeni iyileştirmeler (#39–#54)
+
+- [x] #39 Arama alan adlarını whitelist'e bağla: `SearchService.search()` / `_build_conditions()` yalnız `DB_FIELDS_LIST` içindeki alanları kabul etsin, diğer anahtarlar `ValueError` fırlatsın (şu an alan adı SQL'e doğrudan giriyor: `{'TC = %s OR 1=1 --':'x'}` → `TC = %s OR 1=1 -- = %s`)
+  - kabul: uv run python -c "from src.services.search import SearchService; c,p=SearchService()._build_conditions({'TC = %s OR 1=1 --':'x'}); assert not c, (c,p)"
+  - bağımlı: yok
+  - kanıt: kabul PASS; bilinmeyen alan atlanıyor, `search()` `ValueError` fırlatıyor; `TestSearchHardening` 2 test.
+- [x] #40 DEBUG loglarından PII'yı çıkar: `src/services/search.py:22` kriter değerini ham basıyor; alan adı kalabilir, TC `mask_tc` ile maskelenmeli, GSM/ad/GÖRÜNTÜLENEN diğer değerler loglanmamalı (`todo.md:62` güvencesi yeniden doğru olsun)
+  - kabul: uv run python -c "import io, logging; from src.services.search import SearchService; s=io.StringIO(); h=logging.StreamHandler(s); logging.getLogger().addHandler(h); logging.getLogger().setLevel(logging.DEBUG); SearchService()._build_conditions({'TC':'12345678901'}); logging.getLogger().removeHandler(h); assert '12345678901' not in s.getvalue(), s.getvalue()"
+  - bağımlı: yok
+  - kanıt: kabul PASS; DEBUG satırı yalnız alan adı + maskeli TC; `test_debug_log_has_no_raw_pii`.
+- [x] #41 CSV dosyaları yazılmadan önce 0600 olsun: `SearchService.search` ve `BaseService.save_to_csv` dosyayı `os.open(..., 0o600)` ile açsın, `restrict_file` yazım sonrası güvenlik ağı olarak kalsın (şu an `open(...,"w")` 0644 → ~18 sn okunabilir pencere)
+  - kabul: uv run python -c "import os, tempfile; from unittest import mock; from src.services.base import BaseService; p=mock.patch('src.services.base.restrict_file').start(); f=tempfile.mkdtemp()+'/x.csv'; BaseService().save_to_csv(f,['a'],[['1']]); assert os.stat(f).st_mode & 0o077 == 0, oct(os.stat(f).st_mode)" && uv run python -c "import os; from unittest import mock; from src.services.search import SearchService; s=SearchService(); s.iter_query=lambda *a,**k: iter([[{'TC':'1'}]]); mock.patch('src.services.search.restrict_file').start(); f,_,_=s.search({}); assert os.stat(f).st_mode & 0o077 == 0, oct(os.stat(f).st_mode); os.unlink(f)"
+  - bağımlı: yok
+  - kanıt: iki kabul PASS; `restrict_file` mock'lu iken mod `0600`; `test_output_is_owner_only_even_with_restrict_file_mocked`.
+- [x] #42 Havuz önbelleği config yoluna göre anahtarlansın: `_pools[section]` yerine `(config_path, section)`; `DATAPROPHET_CONFIG` değişince yeni havuz açılsın, eskisi kapatılsın (şu aynı süreçte eski DB'ye bağlanılıyor)
+  - kabul: uv run python -c "import os, tempfile, pathlib; from unittest import mock; from src.database import DatabaseProvider as D; d=pathlib.Path(tempfile.mkdtemp()); [(d/n).write_text('[FULLDATA]\ndatabase='+v+'\n') for n,v in [('a.ini','dbA'),('b.ini','dbB')]]; m=mock.patch('mysql.connector.pooling.MySQLConnectionPool').start(); D._pools.clear(); D._config=None; D._config_path=None; os.environ['DATAPROPHET_CONFIG']=str(d/'a.ini'); D.get_pool('FULLDATA'); os.environ['DATAPROPHET_CONFIG']=str(d/'b.ini'); D.get_pool('FULLDATA'); assert m.call_count==2, m.call_count"
+  - bağımlı: #1
+  - kanıt: kabul PASS; `_pools[(config_path, section)]`, yol değişince eski havuz `closeall()`; 5 yeni havuz testi.
+- [x] #43 Config doğrulama ve izin: `_load_config` dizin/okunamayan dosyada `ConfigError`; `INT_PARAMS` dönüşümü `ConfigError`; `pool_size`/`pool_name` gibi havuza ait anahtarlar config'ten geçmesin; README'ye `chmod 600 src/config.ini` notu (şu an `port = abc` → ham `ValueError`)
+  - kabul: uv run python -c "import os,tempfile,pathlib; from src.database import DatabaseProvider as D, _load_config, ConfigError; d=pathlib.Path(tempfile.mkdtemp()); (d/'bad.ini').write_text('[FULLDATA]\nport = abc\n'); os.environ['DATAPROPHET_CONFIG']=str(d/'bad.ini'); ok=[]; exec('try: _load_config(str(d))\nexcept ConfigError: ok.append(1)'); exec('try: D.get_pool(\"FULLDATA\")\nexcept ConfigError: ok.append(2)'); assert ok==[1,2], ok" && grep -q 'chmod 600' README.md
+  - bağımlı: #1, #27
+  - kanıt: kabul PASS; dizin/bozuk port `ConfigError`, havuz anahtarları filtrelendi, README `chmod 600`.
+- [x] #44 GUI meşgul koruması: `_on_search_click` / `_on_family_click` meşgulken hemen dönmeli, TC alanındaki `<Return>` (`src/gui.py:148`) de aynı korumaya girmeli, `_set_idle` yalnız son iş bitince çağrılmalı (şu an Enter ile ikinci iş kuyruğa giriyor, ilk iş bitince butonlar erken açılıyor)
+  - kabul: uv run python -c "from unittest import mock; from src.gui import DataProphetApp; b=mock.patch('src.gui.messagebox').start(); a=object.__new__(DataProphetApp); a.executor=mock.Mock(); a.status_var=mock.Mock(); a.search_button=mock.Mock(); a.family_button=mock.Mock(); a.family_entry=mock.Mock(); a.family_entry.get.return_value='12345678901'; a._set_busy(); a._on_family_click(); assert not a.executor.submit.called"
+  - bağımlı: #20
+  - kanıt: kabul PASS; `_busy` kapısı + iş sayacı; `_set_idle()` `_busy` sıfırlıyor; `<Return>` aynı yolu kullanıyor; 3 yeni GUI testi.
+- [x] #45 #26'nın GUI kısmı: arama formuna satır sınırı (varsayılan 500.000) eklensin, `_run_search` `limit=` geçirsin; sınırsız seçilirse işten önce onay alınsın, red edilirse iş başlamasın (şu an 1.521.365 satır / 234 MB yazıldıktan sonra uyarı çıkıyor ve GUI hiç `limit` geçmiyor)
+  - kabul: uv run python -c "from unittest import mock; from src.gui import DataProphetApp; a=object.__new__(DataProphetApp); a.root=mock.Mock(); a.search_service=mock.Mock(); a.search_service.search.return_value=('f',1,0.0); a.status_var=mock.Mock(); a.search_button=mock.Mock(); a.family_button=mock.Mock(); a._run_search({}); assert a.search_service.search.call_args.kwargs.get('limit')==500_000, a.search_service.search.call_args" && uv run python -c "from unittest import mock; from src.gui import DataProphetApp; b=mock.patch('src.gui.messagebox').start(); b.askyesno.return_value=False; a=object.__new__(DataProphetApp); a.executor=mock.Mock(); a.status_var=mock.Mock(); a.search_button=mock.Mock(); a.family_button=mock.Mock(); a.search_entries={'SOYAD':mock.Mock()}; a.search_entries['SOYAD'].get.return_value='YILMAZ'; a._on_search_click(); assert not a.executor.submit.called"
+  - bağımlı: #26
+  - kanıt: iki kabul PASS (tam metin `todo.md`'deki komutlar); alan `500.000`, `askyesno=False` ise submit yok; negatif/0 sınırsız sayılır.
+- [x] #46 GUI geri bildirimi: başarı modalında üretilen CSV yolunu göster (`index/search_<ts>.csv`), hata modalında `QueryError` içindeki `Sorgu:` metnini gizle ve kısa kullanıcı mesajı ver (şu an yol hiç görünmüyor, ham `SELECT ... FROM 109m` modalda basılıyor)
+  - kabul: uv run python -c "from unittest import mock; from src.services.base import QueryError; from src.gui import DataProphetApp; b=mock.patch('src.gui.messagebox').start(); a=object.__new__(DataProphetApp); a.root=mock.Mock(); a.search_service=mock.Mock(); a.search_service.search.return_value=('index/arama.csv',1,0.5); a.status_var=mock.Mock(); a.search_button=mock.Mock(); a.family_button=mock.Mock(); a._run_search({}); a.root.after.call_args_list[0].args[1](); assert 'index/arama.csv' in b.showinfo.call_args.args[1]; n=len(a.root.after.call_args_list); b.showerror.reset_mock(); a.search_service.search.side_effect=QueryError('x\nSorgu: SELECT TC FROM 109m'); a._run_search({}); a.root.after.call_args_list[n].args[1](); assert 'Sorgu:' not in b.showerror.call_args.args[1], b.showerror.call_args"
+  - bağımlı: #2
+  - kanıt: kabul PASS; modalda CSV yolu, `QueryError` mesajında `Sorgu:` yok; `TestGuiHardening.test_query_text_is_hidden_from_error_modal`.
+- [x] #47 GUI kapatma güvenliği: worker `destroy()` sonrası `after()` çağırmasın, `destroy()` executor'ı `wait=True` ile kapatsın, `DatabaseProvider.closeall()` havuzları kapatsın (şu an 4 bölüm × 10 bağlantı açık kalıyor, `read_timeout=600` süreci 10 dakika yaşatıyor)
+  - kabul: uv run python -c "from unittest import mock; from src.gui import DataProphetApp; a=object.__new__(DataProphetApp); a.root=mock.Mock(); a._closed=True; a.search_service=mock.Mock(); a.search_service.search.return_value=('f',1,0.0); a._run_search({}); assert a.root.after.call_count==0, a.root.after.call_count; a.executor=mock.Mock(); a.destroy(); assert a.executor.shutdown.call_args.kwargs.get('wait') is True"
+  - bağımlı: #20, #27
+  - kanıt: kabul PASS; `_closed` kapalıyken `after()` yok, `shutdown(wait=True)`, `DatabaseProvider.closeall()`.
+- [x] #48 `unique_path` TOCTOU: boş ad ayırma `os.open(O_CREAT|O_EXCL)` ile atomik olsun; 8 eşzamanlı çağrı 8 farklı ad almalı (şu an hepsi `x.csv` dönüyor, eşzamanlı aile ağacı işleri aynı dosyayı ezıyor)
+  - kabul: uv run python -c "import threading,tempfile,pathlib; from src.utils import unique_path; d=pathlib.Path(tempfile.mkdtemp()); b=threading.Barrier(8); out=[]; ts=[threading.Thread(target=lambda:(b.wait(),out.append(unique_path(d/'x.csv')))) for _ in range(8)]; [t.start() for t in ts]; [t.join() for t in ts]; assert len({p.name for p in out})==8, out"
+  - bağımlı: #13
+  - kanıt: kabul PASS; `O_CREAT|O_EXCL` ayırma, 8 iş parçacığı → 8 farklı ad.
+- [x] #49 LIKE meta karakterleri: `%` içeren değerde `_` ve `\` kaçırılıp SQL'e `ESCAPE` yan tümcesi eklenmeli (`%ali_` bugün fazla eşleşme döndürüyor)
+  - kabul: uv run python -c "from src.services.search import SearchService; c,p=SearchService()._build_conditions({'AD':'%ali_'}); assert 'ESCAPE' in c[0] and p==('%ali'+chr(92)+'_',), (c,p)"
+  - bağımlı: yok
+  - kanıt: kabul PASS; `ESCAPE '\'` + `\_`; #7 kabul komutu yeni SQL ile güncellendi.
+- [x] #50 Arama CSV'si için `.meta.txt`: `README.md:39` yan dosyayı vaat ediyor ama `SearchService.search` metadata yazmıyor; maskelenmiş kriterler, satır sayısı, süre ve tarih yazılsın
+  - kabul: uv run python -c "from pathlib import Path; from unittest import mock; from src.services.search import SearchService; s=SearchService(); s.iter_query=lambda *a,**k: iter([[{'TC':'1'}]]); f,_,_=s.search({}); assert Path(f+'.meta.txt').exists(), f"
+  - bağımlı: #12
+  - kanıt: kabul PASS; `.meta.txt` tarih/satir/sure/maskeli kriter, ham TC yok.
+- [x] #51 Mutasyon kapısı yanlış yeşil: `_score({})` 100 dönüyor, `incompetent` yok sayılıyor, `timeout` öldürülen sayılıyor, `--threshold` varsayılan 0; `work_results` sayısı `work_items` ile doğrulansın, boş sonuç/geçersiz mutantta `exit=1`, CI eşiği %85 kalsın
+  - kabul: uv run python -c "import scripts.mutation as m; assert m._score({})==0.0 and m._score({'incompetent':10,'killed':1})<100 and m._score({'timeout':10})==0.0" && grep -q 'COUNT(\*) FROM work_items' scripts/mutation.py
+  - bağımlı: #32, #38
+  - kanıt: kabul PASS; `_score` öldürülen/kalanı doğru sayıyor, varsayılan eşik 85, `COUNT(*) FROM work_items` doğrulaması.
+- [x] #52 CI sertleştirme: `uv lock --check` adımı, `concurrency` (aynı branch'te eski koşuyu iptal), `timeout-minutes`, `python-version-file: .python-version` (3.15'i iki yere yazmayı bırak)
+  - kabul: grep -q 'uv lock --check' .github/workflows/ci.yml && grep -q 'concurrency:' .github/workflows/ci.yml && grep -q 'timeout-minutes:' .github/workflows/ci.yml && grep -q 'python-version-file:' .github/workflows/ci.yml
+  - bağımlı: #29
+  - kanıt: kabul PASS; `uv lock --check`, `concurrency`, `timeout-minutes`, `python-version-file`.
+- [x] #53 Temiz klon DB kurulumu: `scripts/mariadb-local.sh:25` `db/` yokken `db/*/` glob'unu açıp `*adi` symlink'i üretiyor; guard + anlamlı hata, `status` hardcoded `109m` yerine `SHOW DATABASES`; README `~/.mariadb-data` → `$HOME/mariadb-data`, `MARIADB_DATADIR`/`MARIADB_PORT` ve örnek config'deki `101m`'in dondurulduğunu belgele
+  - kabul: grep -qE 'nullglob|\[ -d "\$ROOT/db"' scripts/mariadb-local.sh && grep -q 'MARIADB_DATADIR' README.md && grep -q 'MARIADB_PORT' README.md && ! grep -q '~/\.mariadb-data' README.md && ! grep -q '^database = 101m' src/config.ini.example
+  - bağımlı: #30
+  - kanıt: kabul PASS; `db/` guard, `SHOW DATABASES`, `$HOME`, env belgeleri, örnek config `109m`.
+- [x] #54 Dağıtım hijyenı: `pyproject.toml` `license = "GPL-3.0-only"` (LICENSE GPLv3), `.gitignore` global `*.csv` yerine `index/*.csv` + `htmlcov/`, `coverage.xml`, `dist/`, `build/`
+  - kabul: uv run python -c "import tomllib; assert tomllib.load(open('pyproject.toml','rb'))['project'].get('license')" && git check-ignore -q htmlcov/index.html && git check-ignore -q dist/x.whl && ! git check-ignore -q tests/fixtures/sample.csv
+  - bağımlı: yok
+  - kanıt: kabul PASS (tomllib); `license = "GPL-3.0-only"` geçerli TOML, `index/*.csv` + `htmlcov/` + `dist/` + `build/` ignore.
+
 ## Sıra
 
 1. #1 → #2 → #3 (hata görünürlüğü + akış)
@@ -231,9 +304,15 @@ D1 → dondur
 11. #31 → #32 (kapsam ölçümü, sonra mutasyon altyapısı)
 12. #33, #34, #35, #36 (bağımsız test kümeleri; her biri kendi kapsam eşiğini kanıtlar)
 13. #37 → #38 (mutasyon skoru, CI/dokümantasyon)
+14. #39, #40, #41 (güvenlik: SQL whitelist, PII log, dosya izni)
+15. #42 → #43 → #47 (config/havuz yaşam döngüsü)
+16. #44 → #45 → #46 (GUI koruma, limit, geri bildirim)
+17. #48 → #49 → #50 (çıktı bütünlüğü: atomik ad, LIKE kaçışı, metadata)
+18. #51 → #52 → #53 → #54 (mutasyon kapısı, CI, kurulum, dağıtım)
 
 ## Doğrulama
 
 - Her görevde `kabul:` komutu birebir çalıştırılır; çıktı `- kanıt:` satırına yazılır. Son tam tur: 30/30 `exit=0` (`/tmp/gates_final.txt`).
 - Ek duman: `./scripts/mariadb-local.sh start` (3307), `uv run data` ile GUI, `uv run ty check src`, değişen her sorgu için `EXPLAIN` (`type=ALL` kabul edilemez, 108M satır).
 - Test kalitesi turu: `#31`–`#38` kabul komutları sırayla; son tam turda kapsam `fail_under=90`, mutasyon `--threshold 85` ve `uv run python -m unittest discover -s tests -t .` birlikte `exit=0`.
+- #39–#54 tamamlandı; 16 `kabul:` komutu PASS, `- kanıt:` satırları güncel. #45/#46, #26'nın eksik GUI kısımlarını tamamladı.

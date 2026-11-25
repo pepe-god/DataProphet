@@ -257,5 +257,6 @@ class TestUniquePath(unittest.TestCase):
             thread.join()
         self.assertEqual(len(set(names)), 8, names)
 
+
 if __name__ == "__main__":
     unittest.main()

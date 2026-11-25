@@ -472,5 +472,6 @@ class TestGuiHardening(GuiTestCase):
             app._run_search({})
         self.assertEqual(len(app.root.after_calls), 1)
 
+
 if __name__ == "__main__":
     unittest.main()

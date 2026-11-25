@@ -224,6 +224,69 @@ class TestSearchCsvEscaping(unittest.TestCase):
             self.assertEqual(rows[1][1:4], ["'=1+1", "'-2", "'+90"])
 
 
+class TestSearchHardening(unittest.TestCase):
+    def _search(self, conditions, out):
+        with (
+            patch("src.services.search.unique_path", return_value=out),
+            patch(
+                "src.services.base.BaseService.iter_query",
+                return_value=iter([[{"TC": TC}]]),
+            ),
+        ):
+            return SearchService().search(conditions)
+
+    def test_unknown_field_is_not_used_in_sql(self):
+        clauses, params = SearchService()._build_conditions({"TC = %s OR 1=1 --": "x"})
+        self.assertEqual((clauses, params), ([], ()))
+
+    def test_search_rejects_unknown_field(self):
+        with self.assertRaises(ValueError):
+            SearchService().search({"TC = %s OR 1=1 --": "x"})
+
+    def test_debug_log_has_no_raw_pii(self):
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        root = logging.getLogger()
+        old_level = root.level
+        root.addHandler(handler)
+        root.setLevel(logging.DEBUG)
+        try:
+            SearchService()._build_conditions({"TC": "12345678901", "AD": "GIZLIAD"})
+        finally:
+            root.removeHandler(handler)
+            root.setLevel(old_level)
+        text = stream.getvalue()
+        self.assertNotIn("12345678901", text)
+        self.assertNotIn("GIZLIAD", text)
+        self.assertIn("TC:", text)
+
+    def test_like_meta_characters_are_escaped(self):
+        clauses, params = SearchService()._build_conditions({"AD": "%ali_"})
+        self.assertIn("ESCAPE", clauses[0])
+        self.assertEqual(params, ("%ali\\_",))
+
+    def test_output_is_owner_only_even_with_restrict_file_mocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "x.csv"
+            with (
+                patch("src.services.search.unique_path", return_value=out),
+                patch("src.services.base.BaseService.iter_query", return_value=iter([[]])),
+                patch("src.services.search.restrict_file"),
+                patch("src.services.base.restrict_file"),
+            ):
+                SearchService().search({})
+            self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
+
+    def test_meta_sidecar_is_masked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "x.csv"
+            self._search({"TC": "12345678901"}, out)
+            meta = (Path(tmp) / "x.csv.meta.txt").read_text(encoding="utf-8")
+        self.assertIn("123*****01", meta)
+        self.assertNotIn("12345678901", meta)
+        self.assertIn("satir\t1", meta)
+
+
 @unittest.skipUnless(_DB_UP, _SKIP)
 class TestSearchLive(unittest.TestCase):
     def _cleanup(self, path: str):
