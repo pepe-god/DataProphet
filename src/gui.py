@@ -2,12 +2,15 @@ import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from tkinter import messagebox, ttk
 
+from .database import DatabaseProvider
 from .models import SEARCH_FIELDS_MAP
+from .services.base import QueryError
 from .services.family import FamilyService
 from .services.search import SearchService
 from .utils import is_valid_tc
 
 STATUS_READY = "Hazır"
+DEFAULT_RESULT_LIMIT = 500_000
 
 
 class DataProphetApp:
@@ -19,6 +22,9 @@ class DataProphetApp:
         self.root.geometry("800x700")
         self.executor = ThreadPoolExecutor(max_workers=4)
         self.search_service = SearchService()
+        self._busy = False
+        self._active_jobs = 0
+        self._closed = False
 
         self._setup_styles()
         self._build_ui()
@@ -120,6 +126,21 @@ class DataProphetApp:
         )
         self.search_button.grid(row=next_row, column=0, columnspan=2, pady=40, sticky="ew")
 
+        limit_frame = tk.Frame(container, bg="#2d3436")
+        limit_frame.grid(row=next_row + 1, column=0, columnspan=2, sticky="w", padx=15)
+        tk.Label(
+            limit_frame,
+            text="Satır sınırı:",
+            width=14,
+            anchor="w",
+            bg="#2d3436",
+            fg="#dfe6e9",
+            font=("Arial", 10),
+        ).pack(side="left")
+        self.limit_entry = ttk.Entry(limit_frame, width=22)
+        self.limit_entry.insert(0, str(DEFAULT_RESULT_LIMIT))
+        self.limit_entry.pack(side="right", fill="x", expand=True)
+
     def _build_family_tab(self):
         container = tk.Frame(self.family_frame, bg="#2d3436", pady=60)
         container.pack(fill="both", expand=True)
@@ -163,16 +184,43 @@ class DataProphetApp:
 
     def _set_busy(self):
         """İş sürerken butonları kilitler."""
+        self._busy = True
         self.search_button.config(state="disabled")
         self.family_button.config(state="disabled")
 
     def _set_idle(self):
-        """İş bitince durum çubuğunu ve butonları eski haline getirir."""
+        """Son iş bitince durum çubuğunu ve butonları eski haline getirir."""
+        self._busy = False
         self.status_var.set(STATUS_READY)
         self.search_button.config(state="normal")
         self.family_button.config(state="normal")
 
+    def _post(self, callback):
+        """Kapanan pencereye UI çağrısı göndermez."""
+        if getattr(self, "_closed", False):
+            return
+        self.root.after(0, callback)
+
+    def _finish_job(self) -> bool:
+        """Aktif iş sayısını azaltır; son iş bittiyse True döner."""
+        self._active_jobs = max(0, getattr(self, "_active_jobs", 0) - 1)
+        return self._active_jobs == 0
+
+    def _requested_limit(self) -> int | None:
+        """Alan yoksa veya sınırsız seçildiyse None döner."""
+        entry = getattr(self, "limit_entry", None)
+        raw = entry.get().strip() if entry is not None else ""
+        if not raw or raw.lower() in {"sınırsız", "unlimited"}:
+            return None
+        try:
+            limit = int(raw)
+        except ValueError:
+            return DEFAULT_RESULT_LIMIT
+        return limit if limit > 0 else None
+
     def _on_search_click(self):
+        if getattr(self, "_busy", False):
+            return
         conds = {}
         for k, v in self.search_entries.items():
             val = v.get().strip()
@@ -185,47 +233,60 @@ class DataProphetApp:
             "Kriterlerden biri '%' içeriyor; bu tüm tabloyu tarar (108M satır).\nDevam edilsin mi?",
         ):
             return
+        limit = self._requested_limit()
+        if limit is None and not messagebox.askyesno(
+            "Sınırsız Arama",
+            "Satır sınırı yok; 100M+ kayıt ve yüzlerce MB CSV üretilebilir.\nDevam edilsin mi?",
+        ):
+            return
         self._set_busy()
         self.status_var.set("Arama yapılıyor...")
-        self.executor.submit(self._run_search, conds)
+        self._active_jobs = getattr(self, "_active_jobs", 0) + 1
+        self.executor.submit(self._run_search, conds, limit)
 
     def _on_family_click(self):
+        if getattr(self, "_busy", False):
+            return
         tc = self.family_entry.get().strip()
         if not is_valid_tc(tc):
             messagebox.showwarning("Hata", "Geçersiz TC Numarası!")
             return
         self._set_busy()
         self.status_var.set("Soy ağacı hazırlanıyor...")
+        self._active_jobs = getattr(self, "_active_jobs", 0) + 1
         self.executor.submit(self._run_family, tc)
 
-    def _run_search(self, conds):
+    def _run_search(self, conds, limit=DEFAULT_RESULT_LIMIT):
         try:
-            _, c, d = self.search_service.search(conds)
-            msg = f"{c} kayıt bulundu.\nSüre: {d:.2f}s"
+            path, c, d = self.search_service.search(conds, limit=limit)
+            msg = f"{c} kayıt bulundu.\nSüre: {d:.2f}s\nDosya: {path}"
             if c >= 500_000:
                 msg += "\n\nDikkat: büyük sonuç kümesi, görüntüleme yavaş olabilir."
-            self.root.after(
-                0,
-                lambda m=msg: messagebox.showinfo("Tamamlandı", m),
-            )
+            self._post(lambda m=msg: messagebox.showinfo("Tamamlandı", m))
         except Exception as exc:
-            msg = str(exc)
-            self.root.after(0, lambda m=msg: messagebox.showerror("Hata", f"Arama hatası: {m}"))
+            detail = str(exc)
+            if isinstance(exc, QueryError):
+                detail = detail.split("Sorgu:", 1)[0].strip() or "Sorgu hatası"
+            self._post(lambda m=detail: messagebox.showerror("Hata", f"Arama hatası: {m}"))
         finally:
-            self.root.after(0, self._set_idle)
+            if self._finish_job():
+                self._post(self._set_idle)
 
     def _run_family(self, tc):
         try:
             res = FamilyService().generate_tree(tc)
-            self.root.after(0, lambda: messagebox.showinfo("Sonuç", res))
+            self._post(lambda: messagebox.showinfo("Sonuç", res))
         except Exception as exc:
             msg = str(exc)
-            self.root.after(0, lambda m=msg: messagebox.showerror("Hata", f"Soy ağacı hatası: {m}"))
+            self._post(lambda m=msg: messagebox.showerror("Hata", f"Soy ağacı hatası: {m}"))
         finally:
-            self.root.after(0, self._set_idle)
+            if self._finish_job():
+                self._post(self._set_idle)
 
     def destroy(self):
-        self.executor.shutdown(wait=False)
+        self._closed = True
+        self.executor.shutdown(wait=True)
+        DatabaseProvider.closeall()
 
     def run(self):
         self.root.mainloop()

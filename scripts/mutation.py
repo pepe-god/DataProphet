@@ -129,9 +129,9 @@ def _collect(
 
 
 def _score(counts: dict[str, int]) -> float:
-    detected = counts.get("killed", 0) + counts.get("timeout", 0)
-    relevant = detected + counts.get("survived", 0)
-    return 100.0 * detected / relevant if relevant else 100.0
+    """Yalnız öldürülen mutantlar geçer; boş/eksik sonuç sıfır skordur."""
+    relevant = sum(counts.values())
+    return 100.0 * counts.get("killed", 0) / relevant if relevant else 0.0
 
 
 def _run_module(
@@ -155,6 +155,15 @@ def _run_module(
         raise SystemExit(f"{module}: cosmic-ray exec başarısız")
 
     outcomes, survivors = _collect(session)
+    con = sqlite3.connect(session)
+    try:
+        expected = con.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]
+    finally:
+        con.close()
+    if not outcomes or len(outcomes) != expected:
+        raise SystemExit(
+            f"{module}: work_results {len(outcomes)} / work_items {expected} — eksik sonuç"
+        )
     counts: dict[str, int] = {}
     for _, outcome in outcomes:
         counts[outcome] = counts.get(outcome, 0) + 1
@@ -172,7 +181,7 @@ def main() -> int:
     parser.add_argument(
         "--threshold",
         type=float,
-        default=0.0,
+        default=85.0,
         help="asgari mutasyon skoru (yüzde); altında exit=1",
     )
     parser.add_argument("--keep", action="store_true", help="geçici kopyayı silme")

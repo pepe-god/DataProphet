@@ -3,7 +3,7 @@ import sys
 import unittest
 from unittest.mock import Mock, patch
 
-from src.gui import STATUS_READY, DataProphetApp
+from src.gui import DEFAULT_RESULT_LIMIT, STATUS_READY, DataProphetApp
 from src.models import SEARCH_FIELDS_MAP
 
 VALID_TC = "12345678901"
@@ -83,6 +83,8 @@ class GuiTestCase(unittest.TestCase):
         app.search_button = FakeButton()
         app.family_button = FakeButton()
         app.status_var = FakeVar(STATUS_READY)
+        app.limit_entry = FakeEntry(str(DEFAULT_RESULT_LIMIT))  # ty: ignore[invalid-assignment]
+        app._closed = False
         return app
 
 
@@ -178,7 +180,7 @@ class TestSearchClick(GuiTestCase):
         self.assertEqual(len(app.executor.submitted), 1)
         fn, args = app.executor.submitted[0]
         self.assertEqual(fn, app._run_search)
-        self.assertEqual(args, ({"AD": "Ali"},))
+        self.assertEqual(args, ({"AD": "Ali"}, 500_000))
         box.askyesno.assert_not_called()
         self.assertEqual(app.status_var.get(), "Arama yapılıyor...")
         self.assertEqual(app.search_button.state, "disabled")
@@ -193,7 +195,7 @@ class TestSearchClick(GuiTestCase):
         box.askyesno.assert_called_once()
         self.assertEqual(box.askyesno.call_args.args[0], "Geniş Tarama")
         self.assertIn("108M satır", box.askyesno.call_args.args[1])
-        self.assertEqual(app.executor.submitted[0][1], ({"AD": "%"},))
+        self.assertEqual(app.executor.submitted[0][1], ({"AD": "%"}, 500_000))
 
     def test_rejected_confirmation_does_not_submit(self):
         app = self.make_app({"AD": FakeEntry("%ali%")})
@@ -212,7 +214,7 @@ class TestSearchClick(GuiTestCase):
             app._on_search_click()
 
         box.askyesno.assert_called_once()
-        self.assertEqual(app.executor.submitted[0][1], ({"AD": "A%i"},))
+        self.assertEqual(app.executor.submitted[0][1], ({"AD": "A%i"}, 500_000))
 
 
 class TestFamilyClick(GuiTestCase):
@@ -244,16 +246,18 @@ class TestFamilyClick(GuiTestCase):
 class TestRunSearch(GuiTestCase):
     def test_success_message_is_deferred_to_ui_thread(self):
         app = self.make_app()
-        app.search_service.search.return_value = ([], 42, 1.2349)
+        app.search_service.search.return_value = ("index/arama.csv", 42, 1.2349)
         with patch("src.gui.messagebox") as box:
             app._run_search({"AD": "Ali"})
             box.showinfo.assert_not_called()
 
             self.assertEqual(app.root.run_pending(), 2)
-            box.showinfo.assert_called_once_with("Tamamlandı", "42 kayıt bulundu.\nSüre: 1.23s")
+            box.showinfo.assert_called_once_with(
+                "Tamamlandı", "42 kayıt bulundu.\nSüre: 1.23s\nDosya: index/arama.csv"
+            )
             box.showerror.assert_not_called()
 
-        app.search_service.search.assert_called_once_with({"AD": "Ali"})
+        app.search_service.search.assert_called_once_with({"AD": "Ali"}, limit=500_000)
         self.assertEqual(app.status_var.get(), STATUS_READY)
         self.assertEqual(app.search_button.state, "normal")
         self.assertEqual(app.family_button.state, "normal")
@@ -372,13 +376,25 @@ class TestBusyIdle(GuiTestCase):
         self.assertEqual(app.search_button.states, ["normal"])
         self.assertEqual(app.family_button.states, ["normal"])
 
+    def test_click_works_after_idle(self):
+        app = self.make_app({"AD": FakeEntry("Ali")})
+        app._set_busy()
+        app._set_idle()
+        self.assertFalse(app._busy)
+        with patch("src.gui.messagebox"):
+            app._on_search_click()
+        self.assertEqual(len(app.executor.submitted), 1)
+
 
 class TestLifecycle(GuiTestCase):
-    def test_destroy_shuts_down_executor_without_waiting(self):
+    def test_destroy_shuts_down_executor_and_pools(self):
         app = self.make_app()
-        app.destroy()
+        with patch("src.gui.DatabaseProvider.closeall") as closeall:
+            app.destroy()
 
-        self.assertEqual(app.executor.shutdowns, [False])
+        self.assertEqual(app.executor.shutdowns, [True])
+        closeall.assert_called_once_with()
+        self.assertTrue(app._closed)
 
     def test_run_starts_mainloop_then_destroys(self):
         app = self.make_app()
@@ -387,6 +403,74 @@ class TestLifecycle(GuiTestCase):
 
         self.assertEqual(app.root.events, ["mainloop", "destroy"])
 
+
+class TestGuiHardening(GuiTestCase):
+    def test_busy_click_is_ignored(self):
+        app = self.make_app({"AD": FakeEntry("Ali")})
+        app._set_busy()
+        with patch("src.gui.messagebox"):
+            app._on_search_click()
+        self.assertEqual(app.executor.submitted, [])
+
+    def test_family_return_while_busy_is_ignored(self):
+        app = self.make_app(family_value=VALID_TC)
+        app._set_busy()
+        with patch("src.gui.messagebox"):
+            app._on_family_click()
+        self.assertEqual(app.executor.submitted, [])
+
+    def test_unlimited_cancelled_before_submit(self):
+        app = self.make_app({"SOYAD": FakeEntry("YILMAZ")})
+        app.limit_entry = FakeEntry("0")
+        with patch("src.gui.messagebox") as box:
+            box.askyesno.return_value = False
+            app._on_search_click()
+        self.assertEqual(app.executor.submitted, [])
+        box.askyesno.assert_called_once()
+
+    def test_limit_is_passed_to_search(self):
+        app = self.make_app({"AD": FakeEntry("Ali")})
+        app.limit_entry = FakeEntry("100")
+        with patch("src.gui.messagebox"):
+            app._on_search_click()
+        _, args = app.executor.submitted[0]
+        self.assertEqual(args, ({"AD": "Ali"}, 100))
+
+    def test_negative_limit_asks_confirmation(self):
+        app = self.make_app({"AD": FakeEntry("Ali")})
+        app.limit_entry = FakeEntry("-1")
+        with patch("src.gui.messagebox") as box:
+            box.askyesno.return_value = False
+            app._on_search_click()
+        self.assertEqual(app.executor.submitted, [])
+        box.askyesno.assert_called_once()
+
+    def test_query_text_is_hidden_from_error_modal(self):
+        from src.services.base import QueryError
+
+        app = self.make_app()
+        app.search_service.search.side_effect = QueryError("x\nSorgu: SELECT TC FROM 109m")
+        with patch("src.gui.messagebox") as box:
+            app._run_search({})
+            app.root.run_pending()
+        message = box.showerror.call_args.args[1]
+        self.assertNotIn("Sorgu:", message)
+        self.assertIn("x", message)
+
+    def test_worker_skips_ui_after_window_destroy(self):
+        app = self.make_app()
+        app._closed = True
+        with patch("src.gui.messagebox"):
+            app._run_search({})
+        self.assertEqual(app.root.after_calls, [])
+
+    def test_idle_waits_for_last_job(self):
+        app = self.make_app()
+        app._active_jobs = 2
+        app.search_service.search.return_value = ("f", 1, 0.0)
+        with patch("src.gui.messagebox"):
+            app._run_search({})
+        self.assertEqual(len(app.root.after_calls), 1)
 
 if __name__ == "__main__":
     unittest.main()

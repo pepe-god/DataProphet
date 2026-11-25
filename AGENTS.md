@@ -1,25 +1,80 @@
-# DataProphet
+# Repository Guidelines
 
-## Run commands
+## Project Overview
 
+DataProphet is a Tkinter desktop app for personal-record lookup. It queries MySQL/MariaDB (`109m` population, `140gsm`, `adresv2`) and exports results to CSV. Two GUI apps share one package: `src/main.py` (active DataProphet) and `src/old101.py` (frozen legacy 101 app, decision D1 — do not port or extend without live-DB evidence). GPL-3.0, Python 3.15, uv-managed.
+
+## Architecture & Data Flow
+
+- Entry: `src/main.py:main()` → logging setup → `DataProphetApp().run()` (`src/gui.py`).
+- GUI flow: `SEARCH_FIELDS_MAP` maps Turkish labels to DB columns. `_on_search_click` / `_on_family_click` guard `_busy`, confirm wildcard/unlimited searches, increment `_active_jobs`, submit `_run_search` / `_run_family` to `ThreadPoolExecutor(max_workers=4)`. Workers report through `_post()`, which schedules UI callbacks with `root.after(0, cb)` unless `destroy()` set `_closed`. `_finish_job()` calls `_set_idle()` on the last job; `_set_idle()` clears `_busy`; `destroy()` sets `_closed`, does `executor.shutdown(wait=True)` + `DatabaseProvider.closeall()`.
+- Service layer (`src/services/`): `BaseService` provides `_get_connection`, `execute_query`, `iter_query` (unbuffered cursor, `fetchmany(5000)`), `save_to_csv` (0600 create, sidecar metadata, cleanup on `BaseException`) and `_write_metadata` (`key<TAB>value` lines). `SearchService.search()` whitelists keys against `DB_FIELDS_LIST`, escapes LIKE meta, streams rows to `index/search_*.csv`, writes masked criteria + count + duration to `.meta.txt`, returns `(path, count, duration)`. `FamilyService.generate_tree()` composes `Person` records from three DB sections with `_person_cache` and batched address/GSM fetches, then writes `index/<AD>_<SOYAD>.csv`.
+- DB layer (`src/database.py`): `DatabaseProvider` caches pools by `(config_path, section)` behind double-checked locks; `DATAPROPHET_CONFIG` overrides the default `src/config.ini` and closes pools for the old path. `_close_pool()` prefers `closeall()`, falls back to `_remove_connections()` (real `mysql-connector` lacks `closeall()`).
+- Legacy path: `src/old101.py` opens raw `mysql.connector` connections to `101m`/`140gsm` and owns its own Tk loop. It still shares `build_query_condition` and output utilities; keep it frozen, keep those shared helpers compatible.
+
+Data flow: GUI entry → service → pooled DB connection → batched cursor → CSV + `.meta.txt` in `index/` → callback shows path in a modal.
+
+## Key Directories
+
+- `src/` — only package; `src/services/` — DB-facing services; `src/paths.py` — `CONFIG_PATH` / `INDEX_DIR` / `ensure_index_dir()`.
+- `tests/` — stdlib `unittest`, one module per source area.
+- `scripts/` — local MariaDB lifecycle and mutation-test harness.
+- `index/` — gitignored CSV output; `.github/workflows/ci.yml` — CI gates.
+
+## Development Commands
+
+```bash
+uv sync                                          # install after pyproject.toml changes
+uv run data                                      # main GUI (src.main:main)
+uv run old101                                    # frozen legacy GUI
+uv run python -m src                             # alternative entry point
+uv run ruff check .                              # lint
+uv run ruff format --check .                     # format check
+uv run ty check src                              # type check (src only; CI scope)
+uv run python -m unittest discover -s tests -t .
+uv run python -m coverage run -m unittest discover -s tests -t .
+uv run python -m coverage report --fail-under=90
+uv run python scripts/mutation.py --threshold 85
+uv run python scripts/mutation.py --module src/services/search.py --show-survivors
+./scripts/mariadb-local.sh start                 # local DB on port 3307
 ```
-uv run data          # main GUI app (src.main)
-uv run old101        # old101 GUI app (src.old101)
-uv run python -m src # alternative: runs src/__main__.py
-uv run ruff check .  # lint
-uv run ruff format . # format
-uv sync              # install/build after pyproject.toml changes
-```
 
-## Project structure
+Never run `python src/main.py` (relative imports); always use `uv run`.
 
-- `src/` is the only package, built with hatchling (`[tool.hatch.build.targets.wheel]`)
-- Two separate GUI apps in one package: `src/main.py` (DataProphet) and `src/old101.py` (101)
-- MySQL databases: `101m`, `140gsm`, `adresv2`, `109m` — config via `src/config.ini` (not committed)
-- Python 3.15, managed by uv
+## Code Conventions & Common Patterns
 
-## Gotchas
+- Formatting/lint: ruff, `line-length = 100`, rules `E,F,I,UP,B,SIM`. Comments and docstrings mostly Turkish; identifiers English (`snake_case` functions, `UPPER_SNAKE` constants, PascalCase classes), GUI labels Turkish. All intra-package imports relative (`from .utils import ...`).
+- SQL: values always bound with `%s`; field names whitelisted (`DB_FIELDS_LIST`), never user-supplied SQL fragments. Reuse `build_query_condition()` and `like_param()`; LIKE clauses carry `ESCAPE '\'`. Unknown search keys raise `ValueError` in `SearchService.search()`.
+- Errors: `QueryError` for connection/query failures, `ConfigError` for bad config, `ValueError` for invalid input. `_raise_query_error()` logs then raises with `from exc`. GUI strips `Sorgu:` from `QueryError` before showing a modal. Workers catch `Exception` and always release job state in `finally`.
+- Async/state: UI updates go through `_post()`; `_busy` blocks duplicate clicks (including `<Return>` in the TC field) and is cleared in `_set_idle()`; `_active_jobs` delays idle until the last worker finishes; `_closed` blocks post-shutdown callbacks. Pools use class-level locks; output names use atomic `unique_path()` (`O_CREAT|O_EXCL`, `_2`, `_3`, …). Unit tests use fakes/Mocks, never a live DB.
+- Dependency injection: GUI owns service instances (`self.search_service`); tests inject `Mock()` and fake Tk/executor objects. `DatabaseProvider` class state must be saved/restored in tests that touch it.
+- PII hygiene: `mask_tc()` in logs, `csv_cell()` neutralizes `= + - @` CSV formulas, files created `0600`, `index/` `0700`, metadata sidecars mask criteria.
 
-- `src/config.ini` is gitignored. Copy `src/config.ini.example` to `src/config.ini` and fill credentials before running.
-- All imports are relative (`from .utils import ...`). Never run files directly with `python src/main.py` — always use `uv run data` or `uv run python -m src`.
-- `pyproject.toml` has `[project.scripts]` entries (`data`, `old101`). After editing pyproject.toml, run `uv sync` to rebuild.
+## Important Files
+
+- `src/main.py`, `src/__main__.py`, `src/old101.py` — entry points.
+- `src/gui.py` — `DataProphetApp`, UI state and worker bridge.
+- `src/database.py` — `DatabaseProvider`, `ConfigError`, pool/cache lifecycle.
+- `src/services/base.py` — `BaseService`, `QueryError`, `build_query_condition`, `like_param`.
+- `src/services/search.py`, `src/services/family.py` — search and family-tree pipelines.
+- `src/models.py` — `DB_FIELDS_LIST`, `SEARCH_FIELDS_MAP`, `Person`.
+- `src/utils.py` — `mask_tc`, `csv_cell`, `restrict_file`, `unique_path`, `is_valid_tc`.
+- `src/paths.py` — `CONFIG_PATH`, `INDEX_DIR`.
+- `src/config.ini.example` — copy to `src/config.ini` (gitignored), then `chmod 600`.
+- `pyproject.toml`, `uv.lock`, `.python-version`, `.github/workflows/ci.yml`, `README.md`, `todo.md` (delivery plan, 54/54 complete).
+
+## Runtime/Tooling Preferences
+
+- Python `>=3.15` (`.python-version` = `3.15`); uv is the only supported package manager. CI uses `uv lock --check` and `uv sync --frozen`.
+- Hatchling wheel builds `packages = ["src"]`; console scripts: `data`, `old101`. No new runtime dependencies without updating `uv.lock`.
+- Env overrides: `DATAPROPHET_CONFIG` (config path), `DP_TEST_TC` / `DP_TEST_MOTHER_TC` / `DP_TEST_SECOND_TC` (live tests), `MARIADB_DATADIR` / `MARIADB_PORT` (local server).
+- Config sections: `DATABASE`, `FULLDATA`, `GSMDATA`, `ADRESSDATA`; sample port `3307`. `101m` is frozen; `DATABASE` in the example points at `109m`.
+
+## Testing & QA
+
+- Framework: stdlib `unittest`; discovery via `uv run python -m unittest discover -s tests -t .`. No pytest.
+- Isolation: `tests/test_gui.py` supplies `FakeRoot`, `FakeEntry`, `FakeButton`, `FakeVar`, `FakeExecutor`; DB tests reset `DatabaseProvider` class state and point `DATAPROPHET_CONFIG` at temp files.
+- Live tests: `tests/__init__.py::_live_ready()` requires reachable DB **and** all three `DP_TEST_*` env vars; otherwise `@unittest.skipUnless(_DB_UP, ...)` skips them. Never commit real TC values.
+- Coverage: branch coverage over `src`, excluding `src/main.py`, `src/__main__.py`, `src/old101.py`; CI fails below 90%.
+- Mutation: `scripts/mutation.py` runs cosmic-ray in a temporary copy; `MODULE_TESTS` maps source modules to focused test modules, GUI mutates behavior handlers only. Default/CI threshold 85%; incomplete `work_results` or score below threshold exits 1.
+- CI order: lock check → frozen sync → ruff check → ruff format check → `ty check src` → coverage → mutation; job timeout 20 min, same-ref runs cancelled.

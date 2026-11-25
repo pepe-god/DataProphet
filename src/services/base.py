@@ -24,8 +24,13 @@ def build_query_condition(field: str, value: str) -> str:
     if field == "DOGUMTARIHI" and len(value) == 4 and value.isdigit():
         return "LEFT(DOGUMTARIHI, 4) = %s"
     if "%" in value:
-        return f"{field} LIKE %s"
+        return f"{field} LIKE %s ESCAPE '\\'"
     return f"{field} = %s"
+
+
+def like_param(value: str) -> str:
+    """LIKE jokerlerinden '%' dışında kalan meta karakterleri kaçırır."""
+    return value.replace("\\", "\\\\").replace("_", "\\_")
 
 
 def build_parent_criteria(person) -> tuple[str, list]:
@@ -133,7 +138,9 @@ class BaseService:
         if parent:
             os.makedirs(parent, exist_ok=True)
         try:
-            with open(filename, "w", encoding="utf-8", newline="") as f:
+            fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+                os.fchmod(f.fileno(), 0o600)
                 writer = csv.writer(f)
                 writer.writerow(header)
                 writer.writerows(rows)
@@ -152,7 +159,9 @@ class BaseService:
     def _write_metadata(filename: str, metadata: dict):
         """Metadata'yı CSV'nin yanına `k\tv` satırlarıyla yan dosya olarak yazar."""
         meta_path = f"{filename}.meta.txt"
-        with open(meta_path, "w", encoding="utf-8") as meta:
+        fd = os.open(meta_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as meta:
+            os.fchmod(meta.fileno(), 0o600)
             for k, v in metadata.items():
                 meta.write(f"{k}\t{v}\n")
         restrict_file(meta_path)

@@ -23,7 +23,7 @@ class _RacePools(dict):
         self.calls += 1
         if self.calls == 1:
             return None
-        self[self._section] = self._raced_pool
+        self[key] = self._raced_pool
         return dict.get(self, key, default)
 
 
@@ -176,7 +176,7 @@ class TestGetPool(_ProviderTestCase):
             second = DatabaseProvider.get_pool("FULLDATA")
         self.assertIs(first, second)
         self.assertEqual(ctor.call_count, 1)
-        self.assertIs(DatabaseProvider._pools["FULLDATA"], first)
+        self.assertIs(DatabaseProvider._pools[(str(self.tmpdir / "test.ini"), "FULLDATA")], first)
 
     def test_missing_section_raises_with_path(self):
         path = self.write_config(body="[DATABASE]\nhost = 127.0.0.1\n")
@@ -235,6 +235,45 @@ class TestGetPool(_ProviderTestCase):
         self.assertIs(pool, raced_pool)
         self.assertEqual(fake_pools.calls, 2)
         ctor.assert_not_called()
+
+    def test_config_path_change_opens_new_pool_and_closes_old(self):
+        first_path = self.write_config("a.ini")
+        with mock.patch("src.database.mysql.connector.pooling.MySQLConnectionPool") as ctor:
+            DatabaseProvider.get_pool("FULLDATA")
+            self.write_config("b.ini")
+            DatabaseProvider.get_pool("FULLDATA")
+        self.assertEqual(ctor.call_count, 2)
+        ctor.return_value.closeall.assert_called_once_with()
+        self.assertNotIn((str(first_path), "FULLDATA"), DatabaseProvider._pools)
+        self.assertIn((str(self.tmpdir / "b.ini"), "FULLDATA"), DatabaseProvider._pools)
+
+    def test_pool_owned_keys_are_not_passed_to_pool(self):
+        self.write_config(body="[FULLDATA]\nhost = 127.0.0.1\npool_size = 3\npool_name = ccc\n")
+        with mock.patch("src.database.mysql.connector.pooling.MySQLConnectionPool") as ctor:
+            DatabaseProvider.get_pool("FULLDATA")
+        kwargs = ctor.call_args.kwargs
+        self.assertEqual(kwargs["pool_size"], 10)
+        self.assertEqual(kwargs["pool_name"], "FULLDATA_pool")
+
+    def test_invalid_int_param_raises_config_error(self):
+        self.write_config(body="[FULLDATA]\nport = abc\n")
+        with self.assertRaises(ConfigError):
+            DatabaseProvider.get_pool("FULLDATA")
+
+    def test_directory_config_raises_config_error(self):
+        os.environ["DATAPROPHET_CONFIG"] = str(self.tmpdir)
+        with self.assertRaises(ConfigError):
+            _load_config(str(self.tmpdir))
+
+    def test_closeall_clears_pools_and_config(self):
+        self.write_config()
+        with mock.patch("src.database.mysql.connector.pooling.MySQLConnectionPool") as ctor:
+            DatabaseProvider.get_pool("FULLDATA")
+        DatabaseProvider.closeall()
+        ctor.return_value.closeall.assert_called_once_with()
+        self.assertEqual(DatabaseProvider._pools, {})
+        self.assertIsNone(DatabaseProvider._config)
+        self.assertIsNone(DatabaseProvider._config_path)
 
 
 class TestGetConnection(_ProviderTestCase):

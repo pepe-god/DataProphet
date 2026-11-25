@@ -22,10 +22,16 @@ case "${1:-start}" in
         --auth-root-authentication-method=normal --user="$(id -un)"
     fi
     # db/ altındaki veritabanı dizinlerini datadir'e bağla (kopyalamadan)
+    if [ ! -d "$ROOT/db" ]; then
+      echo "db/ dizini yok; veri dizinlerini $ROOT/db altına koyun" >&2
+      exit 1
+    fi
+    shopt -s nullglob
     for d in "$ROOT"/db/*/; do
       name="$(basename "$d")"
       [ -L "$DATADIR/$name" ] || ln -sfn "${d%/}" "$DATADIR/$name"
     done
+    shopt -u nullglob
     nohup mariadbd --datadir="$DATADIR" --port="$PORT" --socket="$SOCK" \
       --bind-address=127.0.0.1 --pid-file="$PIDFILE" >>"$LOG" 2>&1 &
     for _ in $(seq 1 60); do
@@ -38,7 +44,7 @@ case "${1:-start}" in
     mariadb-admin --socket="$SOCK" -uroot shutdown
     ;;
   status)
-    mariadb --socket="$SOCK" -uroot -e "SHOW TABLE STATUS FROM 109m\G" | head -5
+    mariadb --socket="$SOCK" -uroot -e "SHOW DATABASES;"
     ;;
   shell)
     exec mariadb --socket="$SOCK" -uroot

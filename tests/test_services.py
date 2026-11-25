@@ -13,6 +13,7 @@ from src.services.base import (
     _raise_query_error,
     build_parent_criteria,
     build_query_condition,
+    like_param,
 )
 
 
@@ -367,7 +368,11 @@ class TestBuildQueryCondition(unittest.TestCase):
         )
 
     def test_wildcard_uses_like(self):
-        self.assertEqual(build_query_condition("AD", "MEH%"), "AD LIKE %s")
+        self.assertEqual(build_query_condition("AD", "MEH%"), "AD LIKE %s ESCAPE '\\'")
+
+    def test_like_meta_characters_are_escaped(self):
+        self.assertEqual(like_param("%ali_"), "%ali\\_")
+        self.assertEqual(like_param("a\\b"), "a\\\\b")
 
     def test_plain_value_uses_equality(self):
         self.assertEqual(build_query_condition("SOYAD", "YILMAZ"), "SOYAD = %s")

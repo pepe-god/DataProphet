@@ -212,34 +212,50 @@ class TestUniquePath(unittest.TestCase):
     def test_exhaustion_raises_after_all_candidates_taken(self):
         target = self.dir / "x.csv"
         with (
-            mock.patch.object(Path, "exists", return_value=True),
+            mock.patch("src.utils._reserve", return_value=False),
             self.assertRaises(RuntimeError) as raised,
         ):
             unique_path(target)
         self.assertIn("x.csv", str(raised.exception))
 
-    def _patch_exists_except(self, free: Path):
+    def _patch_reserve_except(self, free: Path):
         """Dosya sistemi yerine yalnız `free` adının boş olduğunu bildirir."""
 
-        def fake_exists(self: Path) -> bool:
-            return Path(self) != free
+        def fake_reserve(path: Path) -> bool:
+            return Path(path) == free
 
-        return mock.patch.object(Path, "exists", fake_exists)
+        return mock.patch("src.utils._reserve", fake_reserve)
 
     def test_last_number_before_the_limit_is_a_candidate(self):
         target = self.dir / "x.csv"
         free = self.dir / "x_9999.csv"
-        with self._patch_exists_except(free):
+        with self._patch_reserve_except(free):
             self.assertEqual(unique_path(target), free)
 
     def test_candidate_number_ten_thousand_is_never_tried(self):
         target = self.dir / "x.csv"
         with (
-            self._patch_exists_except(self.dir / "x_10000.csv"),
+            self._patch_reserve_except(self.dir / "x_10000.csv"),
             self.assertRaises(RuntimeError),
         ):
             unique_path(target)
 
+    def test_concurrent_calls_get_distinct_names(self):
+        import threading
+
+        barrier = threading.Barrier(8)
+        names = []
+
+        def allocate():
+            barrier.wait()
+            names.append(unique_path(self.dir / "x.csv").name)
+
+        threads = [threading.Thread(target=allocate) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(len(set(names)), 8, names)
 
 if __name__ == "__main__":
     unittest.main()

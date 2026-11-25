@@ -16,7 +16,7 @@ db/
 
 # Çıktı dosyaları (Soy ağaçları ve aramalar)
 index/
-*.csv
+index/*.csv
 
 # IDE ayarları
 .vscode/
@@ -28,3 +28,9 @@ index/
 .coverage
 .coverage.*
 *.sqlite
+
+# Kapsam, dağıtım ve test çıktıları
+htmlcov/
+coverage.xml
+dist/
+build/

@@ -5,6 +5,8 @@ build-backend = "hatchling.build"
 [project]
 name = "dataprophet"
 version = "0.1.0"
+# license = GPL-3.0-only (SPDX)
+license = "GPL-3.0-only"
 description = "109m nüfus kayıtları üzerinde gelişmiş arama, aile ağacı ve adres/GSM sorgulama GUI'si"
 readme = "README.md"
 requires-python = ">=3.15"

@@ -12,23 +12,24 @@ Kişisel veri yönetim sistemi. MySQL/MariaDB veritabanından kişi, adres/GSM v
 ```bash
 uv sync
 cp src/config.ini.example src/config.ini   # zorunlu: bağlantı bilgilerini doldur
+chmod 600 src/config.ini                  # PII/şifre dosyası yalnız sahibine açık
 uv run data       # ana uygulama (DataProphet)
 uv run old101     # 101 uygulaması (dondurulmuş, yalnızca bakım)
 ```
 
-`src/config.ini` git'e girmez; dört bölüm (`DATABASE`, `FULLDATA`, `GSMDATA`, `ADRESSDATA`) aynı sunucuyu farklı veritabanlarıyla gösterir. Örnek dosya `port = 3307`, `charset = utf8mb4`, `connect_timeout = 10` ve `read_timeout = 600` ile gelir.
+`src/config.ini` git'e girmez; dört bölüm (`DATABASE`, `FULLDATA`, `GSMDATA`, `ADRESSDATA`) aynı sunucuyu farklı veritabanlarıyla gösterir. Örnek dosya `port = 3307`, `charset = utf8mb4`, `connect_timeout = 10` ve `read_timeout = 600` ile gelir. `101m` D1 kararıyla donduruldu; örnekteki `DATABASE` bölümü de `109m`'ye işaret eder. Dosya izni `0600` olmalı (`chmod 600 src/config.ini`).
 
 ## Yerel veritabanı
 
 Sistem MariaDB servisi yerine kullanıcı seviyesinde bir sunucu:
 
 ```bash
-./scripts/mariadb-local.sh start   # port 3307, soket ~/mariadb-data/mariadb.sock
+./scripts/mariadb-local.sh start   # port 3307, soket $HOME/mariadb-data/mariadb.sock
 ./scripts/mariadb-local.sh status
 ./scripts/mariadb-local.sh stop
 ```
 
-`db/` altındaki veri dizinleri `~/.mariadb-data`'ya symlink'tir; `db/` git'e girmez. Bağlantı için `src/config.ini` içindeki `port = 3307` kullanılır.
+`db/` altındaki veri dizinleri `$HOME/mariadb-data`'ya symlink'tir; `db/` git'e girmez. `MARIADB_DATADIR` veri dizinini, `MARIADB_PORT` portu geçersiz kılar. Bağlantı için `src/config.ini` içindeki `port = 3307` kullanılır. `db/` dizini yoksa `start` anlamlı bir hata verir.
 
 ## Çıktılar
 

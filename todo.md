@@ -88,7 +88,7 @@ D1 → dondur
   - bağımlı: yok
   - kanıt: `grep -qE '^D1 → (dondur|port)$' todo.md` exit=0; gerekçe: `db/` altında `101m` yok, port doğrulanamaz
 - [x] #7 Tek arama kriteri üreticisi: `src/old101.py:99-111` `build_query` kaldırılsın, her iki yol `src/services.py:14-19` `build_query_condition` kullansın; `DOGUMTARIHI` 4 hane → `LEFT(...,4) = %s`, `%` → `LIKE`, aksi halde `=`
-  - kabul: uv run python -c "from src.services import build_query_condition as b; assert b('DOGUMTARIHI','1980')=='LEFT(DOGUMTARIHI, 4) = %s'; assert b('SOYAD','YILMAZ')=='SOYAD = %s'; assert b('AD','%ali%')=='AD LIKE %s'" && ! grep -q '^def build_query(' src/old101.py
+  - kabul: uv run python -c "from src.services import build_query_condition as b; assert b('DOGUMTARIHI','1980')=='LEFT(DOGUMTARIHI, 4) = %s'; assert b('SOYAD','YILMAZ')=='SOYAD = %s'; assert b('AD','%ali%')==\"AD LIKE %s ESCAPE '\\\\'\"" && ! grep -q '^def build_query(' src/old101.py
   - bağımlı: yok
   - kanıt: kabul exit=0; `old101.py` `build_query_condition` kullanıyor
 - [x] #8 Adres/GSM toplu çekmeyi tek yere indir: `src/family.py:49-92` `get_relatives` gövdesi `_batch_fetch_details` + `_resolve_person` kullansın, `src/family.py:229-239` kopyası silinsin

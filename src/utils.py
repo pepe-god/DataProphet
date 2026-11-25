@@ -54,13 +54,23 @@ def safe_filename(name: str) -> str:
     return cleaned or "dosya"
 
 
+def _reserve(path: Path) -> bool:
+    """Atomik olarak boş dosya ayırır; ad mevcutsa False döner."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return False
+    os.close(fd)
+    return True
+
+
 def unique_path(path: Path) -> Path:
-    """Dosya varsa `_2`, `_3` … eklenmiş ilk boş adı döndürür."""
+    """Dosya varsa `_2`, `_3` … eklenmiş ilk boş adı ayırır (yarış güvenli)."""
     path = Path(path)
-    if not path.exists():
+    if _reserve(path):
         return path
     for i in range(2, 10_000):
         candidate = path.with_name(f"{path.stem}_{i}{path.suffix}")
-        if not candidate.exists():
+        if _reserve(candidate):
             return candidate
     raise RuntimeError(f"Boş dosya adı bulunamadı: {path}")
