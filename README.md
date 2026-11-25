@@ -1,12 +1,52 @@
 # DataProphet
 
-Kişisel veri yönetim sistemi. MySQL veritabanından kişi ve ağaç bilgilerini sorgular, CSV'ye aktarır.
+Kişisel veri yönetim sistemi. MySQL/MariaDB veritabanından kişi, adres/GSM ve aile ağacı bilgilerini sorgular, sonuçları CSV'ye aktarır.
+
+## Gereksinimler
+
+- Python 3.15 (uv yönetir; `uv sync`)
+- MariaDB/MySQL erişimi — veritabanları: `109m` (nüfus kayıtları), `140gsm`, `adresv2`
 
 ## Çalıştırma
 
 ```bash
 uv sync
-cp src/config.ini.example src/config.ini  # veritabanı bilgilerini doldur
-uv run data       # ana uygulama
-uv run old101     # 101 uygulaması
+cp src/config.ini.example src/config.ini   # zorunlu: bağlantı bilgilerini doldur
+uv run data       # ana uygulama (DataProphet)
+uv run old101     # 101 uygulaması (dondurulmuş, yalnızca bakım)
 ```
+
+`src/config.ini` git'e girmez; dört bölüm (`DATABASE`, `FULLDATA`, `GSMDATA`, `ADRESSDATA`) aynı sunucuyu farklı veritabanlarıyla gösterir. Örnek dosya `port = 3307`, `charset = utf8mb4`, `connect_timeout = 10` ve `read_timeout = 600` ile gelir.
+
+## Yerel veritabanı
+
+Sistem MariaDB servisi yerine kullanıcı seviyesinde bir sunucu:
+
+```bash
+./scripts/mariadb-local.sh start   # port 3307, soket ~/mariadb-data/mariadb.sock
+./scripts/mariadb-local.sh status
+./scripts/mariadb-local.sh stop
+```
+
+`db/` altındaki veri dizinleri `~/.mariadb-data`'ya symlink'tir; `db/` git'e girmez. Bağlantı için `src/config.ini` içindeki `port = 3307` kullanılır.
+
+## Çıktılar
+
+Aramalar ve aile ağaçları proje kökündeki `index/` dizinine yazılır (`src/paths.py` → `INDEX_DIR`):
+
+- `index/search_<zaman>.csv` — arama sonuçları; satır sınırı `SearchService.search(conds, limit=...)`
+- `index/<AD>_<SOYAD>.csv` — aile ağacı; çakışmada `_2`, `_3` soneki
+- `index/*.meta.txt` — CSV'ye karışmayan metadata
+
+Dosyalar `0600`, `index/` dizini `0700` izinleriyle yazılır. CSV hücreleri metin-güvenlidir: `=`, `+`, `-`, `@` ile başlayan değerler `'` öneki alır (Excel/Sheets formül çalıştırmasın). CSV'yi başka bir sisteme aktarırken bu öneki kırpın.
+
+## Geliştirme
+
+```bash
+uv run ruff check .            # lint (E,F,I,UP,B,SIM)
+uv run ruff format --check .   # biçim
+uv run ty check src            # tip denetimi
+uv run python -m unittest discover -s tests -t .
+```
+
+Testler stdlib `unittest` kullanır; canlı veritabanına ihtiyaç duyan vakalar DB yoksa atlanır. Canlı vakalar gerçek TC taşımaz: `DP_TEST_TC`, `DP_TEST_MOTHER_TC`, `DP_TEST_SECOND_TC` ortam değişkenleri verilmedikçe `skip` olur (aile satır sayıları bu üç kayda göre beklenir).

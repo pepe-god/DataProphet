@@ -1,8 +1,9 @@
 import logging
 
-from .models import FAMILY_CSV_HEADER, Person
-from .services import WHERE_PARENTS, BaseService, build_parent_criteria
-from .utils import clean_address, is_valid_tc
+from ..models import DB_FIELDS_LIST, FAMILY_CSV_HEADER, Person
+from ..paths import INDEX_DIR, ensure_index_dir
+from ..utils import clean_address, is_valid_tc, mask_tc, safe_filename, unique_path
+from .base import WHERE_PARENTS, BaseService, build_parent_criteria
 
 
 class FamilyService(BaseService):
@@ -20,7 +21,9 @@ class FamilyService(BaseService):
             if not conn:
                 return None
             res = self.execute_query_with_conn(
-                conn, "SELECT * FROM `109m` WHERE TC = %s", (tc,)
+                conn,
+                f"SELECT {', '.join(DB_FIELDS_LIST)} FROM `109m` WHERE TC = %s",
+                (tc,),
             )
             if not res:
                 return None
@@ -38,9 +41,7 @@ class FamilyService(BaseService):
 
     def _fetch_gsm_numbers(self, tc: str) -> list[str]:
         try:
-            res = self.execute_query(
-                "GSMDATA", "SELECT GSM FROM `140gsm` WHERE TC = %s", (tc,)
-            )
+            res = self.execute_query("GSMDATA", "SELECT GSM FROM `140gsm` WHERE TC = %s", (tc,))
             return [str(row["GSM"]) for row in res if row["GSM"]]
         except Exception as e:
             logging.debug(f"GSM çekme hatası ({tc}): {e}")
@@ -48,60 +49,24 @@ class FamilyService(BaseService):
 
     def get_relatives(self, criteria: str, params: tuple) -> list[Person]:
         res = self.execute_query(
-            "FULLDATA", f"SELECT * FROM `109m` WHERE {criteria}", params
+            "FULLDATA",
+            f"SELECT {', '.join(DB_FIELDS_LIST)} FROM `109m` WHERE {criteria}",
+            params,
         )
 
-        uncached_tcs = [
-            str(r["TC"]) for r in res if str(r["TC"]) not in self._person_cache
-        ]
-        addr_map: dict[str, str] = {}
-        gsm_map: dict[str, list[str]] = {}
-
-        if uncached_tcs:
-            placeholders = ",".join(["%s"] * len(uncached_tcs))
-            addr_res = self.execute_query(
-                "ADRESSDATA",
-                f"SELECT TC, GUNCELADRES FROM adresv2 WHERE TC IN ({placeholders})",
-                tuple(uncached_tcs),
-            )
-            addr_map = {str(r["TC"]): r["GUNCELADRES"] for r in addr_res}
-
-            gsm_res = self.execute_query(
-                "GSMDATA",
-                f"SELECT TC, GSM FROM `140gsm` WHERE TC IN ({placeholders})",
-                tuple(uncached_tcs),
-            )
-            for r in gsm_res:
-                tc = str(r["TC"])
-                if r["GSM"]:
-                    gsm_map.setdefault(tc, []).append(str(r["GSM"]))
-
-        relatives = []
-        for r in res:
-            tc = str(r["TC"])
-            if tc in self._person_cache:
-                relatives.append(self._person_cache[tc])
-                continue
-            p = Person.from_dict(r)
-            p.GUNCELADRES = (
-                clean_address(addr_map.get(tc, "")) if tc in addr_map else ""
-            )
-            p.GSM_LIST = gsm_map.get(tc, [])
-            self._person_cache[tc] = p
-            relatives.append(p)
-        return relatives
+        uncached_tcs = [str(r["TC"]) for r in res if str(r["TC"]) not in self._person_cache]
+        addr_map, gsm_map = self._batch_fetch_details(uncached_tcs)
+        return [self._resolve_person(r, addr_map, gsm_map) for r in res]
 
     def _log_gsm_info(self, person: Person):
         if person.GSM:
-            logging.info(f"    [109M Verisi] GSM: {person.GSM}")
+            logging.info("    [109M Verisi] GSM alanı dolu")
         if person.GSM_LIST:
             extra_gsms = [g for g in person.GSM_LIST if g != person.GSM]
             if extra_gsms:
-                logging.info(
-                    f"    [GSMDATA Ek Veri] Numaralar: {', '.join(extra_gsms)}"
-                )
+                logging.info(f"    [GSMDATA Ek Veri] {len(extra_gsms)} ek numara")
 
-    def _fetch_ancestors(self, main_p: Person, results: list) -> list:
+    def _fetch_ancestors(self, main_p: Person) -> list[tuple[str, Person]]:
         parent_tcs = [(main_p.ANNETC, "Anne"), (main_p.BABATC, "Baba")]
         parent_tcs = [(tc, label) for tc, label in parent_tcs if is_valid_tc(tc)]
         if not parent_tcs:
@@ -127,7 +92,7 @@ class FamilyService(BaseService):
         ph2 = ",".join(["%s"] * len(all_tcs))
         res = self.execute_query(
             "FULLDATA",
-            f"SELECT * FROM `109m` WHERE TC IN ({ph2})",
+            f"SELECT {', '.join(DB_FIELDS_LIST)} FROM `109m` WHERE TC IN ({ph2})",
             tuple(all_tcs),
         )
 
@@ -139,14 +104,13 @@ class FamilyService(BaseService):
             p = self._resolve_person(r, addr_map, gsm_map)
             person_map[p.TC] = p
 
-        parents = []
+        entries: list[tuple[str, Person]] = []
         for tc, label in parent_tcs:
             if tc not in person_map:
                 continue
             p = person_map[tc]
-            results.append((label, p))
-            parents.append((p.TC, label))
-            logging.info(f"--- {label} bulundu: {p.AD} {p.SOYAD}")
+            entries.append((label, p))
+            logging.info(f"--- {label} bulundu")
 
             if tc not in parent_map:
                 continue
@@ -156,10 +120,10 @@ class FamilyService(BaseService):
             ]:
                 if is_valid_tc(gt_tc) and gt_tc in person_map:
                     gp = person_map[gt_tc]
-                    results.append((gt_label, gp))
-                    logging.info(f"  --- {gt_label} bulundu: {gp.AD} {gp.SOYAD}")
+                    entries.append((gt_label, gp))
+                    logging.info(f"  --- {gt_label} bulundu")
 
-        return parents
+        return entries
 
     def generate_tree(self, main_tc: str) -> str:
         self._person_cache.clear()
@@ -167,32 +131,33 @@ class FamilyService(BaseService):
         if not main_p:
             return "Kayıt bulunamadı."
 
-        logging.info(
-            f"!!! Soy ağacı oluşturuluyor: {main_p.AD} {main_p.SOYAD} ({main_tc})"
-        )
+        logging.info(f"!!! Soy ağacı oluşturuluyor: {mask_tc(main_tc)}")
         self._log_gsm_info(main_p)
 
-        results = [("Ana Kayıt", main_p)]
+        rows: list[tuple[str, Person]] = [("Ana Kayıt", main_p)]
 
         logging.info(">>> Üst soylar çekiliyor...")
-        parents = self._fetch_ancestors(main_p, results)
+        ancestors = self._fetch_ancestors(main_p)
+        rows.extend(ancestors)
+        parents = [(p.TC, label) for label, p in ancestors if label in ("Anne", "Baba")]
 
         logging.info(">>> Kardeşler ve yeğenler çekiliyor...")
-        self._add_siblings(results, main_p)
+        rows.extend(self._add_siblings(main_p))
 
         logging.info(">>> Çocuklar çekiliyor...")
-        self._add_children(results, main_p)
+        rows.extend(self._add_children(main_p))
 
         logging.info(">>> Geniş aile çekiliyor...")
         for p_tc, p_label in parents:
             logging.info(f"[{p_label}] tarafı geniş aile aranıyor...")
-            self._add_extended(results, p_tc, p_label)
+            rows.extend(self._add_extended(p_tc, p_label))
 
-        filename = f"./index/{main_p.AD}_{main_p.SOYAD}.csv"
+        ensure_index_dir()
+        filename = unique_path(INDEX_DIR / f"{safe_filename(f'{main_p.AD}_{main_p.SOYAD}')}.csv")
         logging.info(f"Dosya kaydediliyor: {filename}")
-        rows = [r[1].to_csv_row(r[0]) for r in results]
-        self.save_to_csv(filename, FAMILY_CSV_HEADER, rows)
-        logging.info(f"!!! İşlem Tamamlandı. Toplam {len(results)} kayıt yazıldı.")
+        csv_rows = [r[1].to_csv_row(r[0]) for r in rows]
+        self.save_to_csv(str(filename), FAMILY_CSV_HEADER, csv_rows)
+        logging.info(f"!!! İşlem Tamamlandı. Toplam {len(rows)} kayıt yazıldı.")
         return f"Kaydedildi: {filename}"
 
     def _get_children_by_parents(self, parent_tcs: list) -> dict[str, list[Person]]:
@@ -201,12 +166,11 @@ class FamilyService(BaseService):
         placeholders = ",".join(["%s"] * len(parent_tcs))
         res = self.execute_query(
             "FULLDATA",
-            f"SELECT * FROM `109m` WHERE ANNETC IN ({placeholders}) OR BABATC IN ({placeholders})",
+            f"SELECT {', '.join(DB_FIELDS_LIST)} FROM `109m` WHERE "
+            f"ANNETC IN ({placeholders}) OR BABATC IN ({placeholders})",
             tuple(parent_tcs) * 2,
         )
-        uncached_tcs = [
-            str(r["TC"]) for r in res if str(r["TC"]) not in self._person_cache
-        ]
+        uncached_tcs = [str(r["TC"]) for r in res if str(r["TC"]) not in self._person_cache]
         addr_map, gsm_map = self._batch_fetch_details(uncached_tcs)
 
         grouped: dict[str, list[Person]] = {}
@@ -217,9 +181,7 @@ class FamilyService(BaseService):
             grouped.setdefault(parent_tc, []).append(p)
         return grouped
 
-    def _batch_fetch_details(
-        self, tcs: list
-    ) -> tuple[dict[str, str], dict[str, list[str]]]:
+    def _batch_fetch_details(self, tcs: list) -> tuple[dict[str, str], dict[str, list[str]]]:
         addr_map: dict[str, str] = {}
         gsm_map: dict[str, list[str]] = {}
         if not tcs:
@@ -250,28 +212,29 @@ class FamilyService(BaseService):
         self._person_cache[tc] = p
         return p
 
-    def _add_siblings(self, results: list, person: Person):
+    def _add_siblings(self, person: Person) -> list[tuple[str, Person]]:
+        entries: list[tuple[str, Person]] = []
         criteria, params = build_parent_criteria(person)
         if not criteria:
-            return
+            return entries
 
         siblings = self.get_relatives(criteria, tuple(params))
         if not siblings:
-            return
+            return entries
 
         logging.info(f"Kardeşler listeleniyor ({len(siblings)} kişi bulundu):")
         children_map = self._get_children_by_parents([s.TC for s in siblings])
 
         for s in siblings:
-            results.append((self._sibling_label(s, person), s))
-            logging.info(f"  - {results[-1][0]}: {s.AD} {s.SOYAD} ({s.TC})")
+            label = self._sibling_label(s, person)
+            entries.append((label, s))
+            logging.info(f"  - {label}: {mask_tc(s.TC)}")
             s_children = children_map.get(s.TC, [])
             if s_children:
-                logging.info(
-                    f"    * {s.AD} kişisinin {len(s_children)}lüğü (yeğen) bulundu."
-                )
+                logging.info(f"    * {len(s_children)} yeğen bulundu.")
                 for c in s_children:
-                    results.append(("Yeğen", c))
+                    entries.append(("Yeğen", c))
+        return entries
 
     def _sibling_label(self, sibling: Person, person: Person) -> str:
         gender = "Erkek" if sibling.CINSIYET == "Erkek" else "Kız"
@@ -279,59 +242,58 @@ class FamilyService(BaseService):
         is_step = sibling.ANNETC != person.ANNETC or sibling.BABATC != person.BABATC
         return f"{label} (Üvey)" if is_step else label
 
-    def _add_children(self, results: list, person: Person):
+    def _add_children(self, person: Person) -> list[tuple[str, Person]]:
+        entries: list[tuple[str, Person]] = []
         if not is_valid_tc(person.TC):
-            return
+            return entries
         children = self.get_relatives(WHERE_PARENTS, (person.TC, person.TC))
         if not children:
-            return
+            return entries
 
         child_tcs = [c.TC for c in children]
-        grandchildren_map = (
-            self._get_children_by_parents(child_tcs) if child_tcs else {}
-        )
+        grandchildren_map = self._get_children_by_parents(child_tcs) if child_tcs else {}
 
         logging.info(f"Çocuklar listeleniyor ({len(children)} kişi bulundu):")
         for c in children:
             label = "Oğlu" if c.CINSIYET == "Erkek" else "Kızı"
-            logging.info(f"  - {label}: {c.AD} {c.SOYAD}")
-            results.append((label, c))
+            logging.info(f"  - {label}")
+            entries.append((label, c))
             c_children = grandchildren_map.get(c.TC, [])
             if c_children:
-                logging.info(
-                    f"    * {c.AD} {c.SOYAD}'in {len(c_children)} çocuğu bulundu."
-                )
+                logging.info(f"    * {len(c_children)} çocuk bulundu.")
                 for gc in c_children:
-                    results.append((f"{c.AD} {c.SOYAD}'in Çocuğu", gc))
+                    entries.append((f"{c.AD} {c.SOYAD}'in Çocuğu", gc))
+        return entries
 
     def _get_extended_label(self, p_label: str, gender: str) -> str:
         if p_label == "Baba":
             return "Amca" if gender == "Erkek" else "Hala"
         return "Dayı" if gender == "Erkek" else "Teyze"
 
-    def _add_extended(self, results: list, p_tc: str, p_label: str):
+    def _add_extended(self, p_tc: str, p_label: str) -> list[tuple[str, Person]]:
+        entries: list[tuple[str, Person]] = []
         parent = self.get_full_person(p_tc)
         if not parent:
-            return
+            return entries
 
         criteria, params = build_parent_criteria(parent)
         if not criteria:
-            return
+            return entries
 
         relatives = self.get_relatives(criteria, tuple(params))
         if not relatives:
-            return
+            return entries
 
         logging.info(f"  {p_label} tarafı kardeşleri ({len(relatives)} kişi bulundu):")
         children_map = self._get_children_by_parents([r.TC for r in relatives])
 
         for r in relatives:
-            results.append((self._get_extended_label(p_label, r.CINSIYET), r))
-            logging.info(f"    - {results[-1][0]}: {r.AD} {r.SOYAD} ({r.TC})")
+            label = self._get_extended_label(p_label, r.CINSIYET)
+            entries.append((label, r))
+            logging.info(f"    - {label}: {mask_tc(r.TC)}")
             r_children = children_map.get(r.TC, [])
             if r_children:
-                logging.info(
-                    f"      + {r.AD} kişisinin {len(r_children)} çocuğu (kuzen) bulundu."
-                )
+                logging.info(f"      + {len(r_children)} kuzen bulundu.")
                 for c in r_children:
-                    results.append(("Kuzen", c))
+                    entries.append(("Kuzen", c))
+        return entries

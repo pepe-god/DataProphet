@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# LEGACY / FROZEN
 import configparser
 import csv
 import logging
@@ -10,11 +11,10 @@ from tkinter import messagebox, ttk
 import mysql.connector
 from mysql.connector import Error
 
-from .utils import is_valid_tc
+from .paths import INDEX_DIR
+from .services import build_query_condition
+from .utils import csv_cell, is_valid_tc, restrict_file, safe_filename, unique_path
 
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
-)
 logger = logging.getLogger(__name__)
 
 MSG_WARNING = "Uyarı"
@@ -57,7 +57,7 @@ CSV_HEADER_SEARCH = [
 
 
 def read_config():
-    config = configparser.ConfigParser()
+    config = configparser.ConfigParser(interpolation=None)
     config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.ini")
     config.read(config_path)
     if "DATABASE" not in config or "GSMDATA" not in config:
@@ -96,21 +96,6 @@ def execute_query(cursor, query, params=None, limit=None, offset=None):
         return False, 0, 0, 0
 
 
-def build_query(conditions):
-    clauses = []
-    params = []
-    for field, value in conditions.items():
-        if not value:
-            continue
-        if field == "DOGUMTARIHI":
-            clauses.append(f"{field} LIKE %s")
-            params.append(f"%{value}%")
-        else:
-            clauses.append(f"{field} = %s")
-            params.append(value)
-    return " AND ".join(clauses), params
-
-
 def build_query_display(conditions):
     parts = []
     for field, value in conditions.items():
@@ -124,11 +109,10 @@ def build_query_display(conditions):
 
 
 def write_person_info(writer, person, category, gsm_data=None):
-    writer.writerow(
-        [category]
-        + [str(value) for value in person[1:]]
-        + ([gsm_data] if gsm_data else [])
-    )
+    cells = [category, *[str(value) for value in person[1:]]]
+    if gsm_data:
+        cells.append(gsm_data)
+    writer.writerow([csv_cell(cell) for cell in cells])
 
 
 def get_family_member_by_tc(cursor, tc_no):
@@ -155,7 +139,9 @@ def get_siblings_by_parent_tc(cursor, anne_tc, baba_tc, tc_no):
 def get_cousins_by_parent_tc_list(cursor, parent_tc_list):
     if parent_tc_list:
         placeholders = ",".join(["%s"] * len(parent_tc_list))
-        query = f"SELECT * FROM `101m` WHERE ANNETC IN ({placeholders}) OR BABATC IN ({placeholders})"
+        query = (
+            f"SELECT * FROM `101m` WHERE ANNETC IN ({placeholders}) OR BABATC IN ({placeholders})"
+        )
         success, _, _, _ = execute_query(cursor, query, parent_tc_list + parent_tc_list)
         return cursor.fetchall() if success else []
     return []
@@ -182,9 +168,7 @@ def _write_person_if_exists(cursor, gsm_cursor, tc, label, writer, prefix):
 def _write_ancestors(cursor, gsm_cursor, person, writer, prefix):
     anne_tc = person[8]  # type: ignore[reportArgumentType]
     baba_tc = person[10]  # type: ignore[reportArgumentType]
-    anne_result = _write_person_if_exists(
-        cursor, gsm_cursor, anne_tc, "Anne", writer, prefix
-    )
+    anne_result = _write_person_if_exists(cursor, gsm_cursor, anne_tc, "Anne", writer, prefix)
     if anne_result:
         _write_person_if_exists(
             cursor,
@@ -202,9 +186,7 @@ def _write_ancestors(cursor, gsm_cursor, person, writer, prefix):
             writer,
             prefix,
         )
-    baba_result = _write_person_if_exists(
-        cursor, gsm_cursor, baba_tc, "Baba", writer, prefix
-    )
+    baba_result = _write_person_if_exists(cursor, gsm_cursor, baba_tc, "Baba", writer, prefix)
     if baba_result:
         _write_person_if_exists(
             cursor,
@@ -244,9 +226,7 @@ def _write_children_and_grandchildren(cursor, gsm_cursor, person, writer, prefix
     return len(children)
 
 
-def _write_siblings_and_nieces(
-    cursor, gsm_cursor, anne_tc, baba_tc, tc_no, writer, prefix
-):
+def _write_siblings_and_nieces(cursor, gsm_cursor, anne_tc, baba_tc, tc_no, writer, prefix):
     siblings = get_siblings_by_parent_tc(cursor, anne_tc, baba_tc, tc_no)
     niece_count = 0
     if not siblings:
@@ -271,9 +251,7 @@ def _write_siblings_and_nieces(
     return len(siblings), niece_count
 
 
-def _write_extended_family(
-    cursor, gsm_cursor, parent_result, label, tc_list, writer, prefix
-):
+def _write_extended_family(cursor, gsm_cursor, parent_result, label, tc_list, writer, prefix):
     if not parent_result:
         return []
     siblings = get_siblings_by_parent_tc(
@@ -317,9 +295,7 @@ def process_family_tree(cursor, gsm_cursor, tc_no, writer, prefix=""):
     anne_tc, baba_tc, anne_result, baba_result = _write_ancestors(
         cursor, gsm_cursor, main_person, writer, prefix
     )
-    child_count = _write_children_and_grandchildren(
-        cursor, gsm_cursor, main_person, writer, prefix
-    )
+    child_count = _write_children_and_grandchildren(cursor, gsm_cursor, main_person, writer, prefix)
     sibling_count, niece_count = _write_siblings_and_nieces(
         cursor, gsm_cursor, anne_tc, baba_tc, tc_no, writer, prefix
     )
@@ -370,9 +346,9 @@ def process_tc_number(tc_no):
         main_person = get_family_member_by_tc(cursor, tc_no)
 
         if main_person:
-            main_person_name = f"{main_person[2]}_{main_person[3]}"  # type: ignore[reportArgumentType]
-            os.makedirs("./index", exist_ok=True)
-            filename = f"./index/{main_person_name}.csv"
+            main_person_name = safe_filename(f"{main_person[2]}_{main_person[3]}")  # type: ignore[reportArgumentType]
+            INDEX_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+            filename = str(unique_path(INDEX_DIR / f"{main_person_name}.csv"))
 
             if os.path.exists(filename) and not messagebox.askyesno(
                 "Dosya Var", f"{filename} zaten var. Üzerine yazmak istiyor musunuz?"
@@ -385,6 +361,7 @@ def process_tc_number(tc_no):
                 writer.writerow(CSV_HEADER_TREE)
                 process_family_tree(cursor, gsm_cursor, tc_no, writer, "")
 
+            restrict_file(filename)
             messagebox.showinfo("Başarılı", f"Veriler {filename} dosyasına kaydedildi.")
         else:
             messagebox.showinfo(
@@ -440,22 +417,25 @@ def search_database(entries):
         }
 
         query_conditions = {
-            db_fields[field]: value
-            for field, value in query_conditions.items()
-            if value
+            db_fields[field]: value for field, value in query_conditions.items() if value
         }
 
         if not query_conditions:
             messagebox.showwarning(MSG_WARNING, "Lütfen en az bir arama kriteri girin.")
             return
 
-        where_clause, where_params = build_query(query_conditions)
-        search_columns = "TC, ADI, SOYADI, DOGUMTARIHI, NUFUSIL, NUFUSILCE, ANNEADI, ANNETC, BABAADI, BABATC, UYRUK"
+        clauses = [build_query_condition(field, value) for field, value in query_conditions.items()]
+        where_clause = " AND ".join(clauses)
+        where_params = list(query_conditions.values())
+        search_columns = (
+            "TC, ADI, SOYADI, DOGUMTARIHI, NUFUSIL, NUFUSILCE, ANNEADI, ANNETC, "
+            "BABAADI, BABATC, UYRUK"
+        )
         query = f"SELECT {search_columns} FROM `101m` WHERE " + where_clause
         limit, offset, total_records = 5000, 0, 0
         timestamp = time.strftime("%Y%m%d-%H%M%S")
-        os.makedirs("./index", exist_ok=True)
-        filename = f"./index/searcher_{timestamp}.csv"
+        INDEX_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+        filename = str(unique_path(INDEX_DIR / f"searcher_{timestamp}.csv"))
 
         first_query_time = None
         last_query_time = None
@@ -482,7 +462,7 @@ def search_database(entries):
                     break
 
                 for row in results:
-                    writer.writerow(list(row))  # type: ignore[reportArgumentType]
+                    writer.writerow([csv_cell(cell) for cell in row])
                     total_records += 1
 
                 offset += limit
@@ -494,9 +474,7 @@ def search_database(entries):
                     "İlk Sorgu Zamanı",
                     time.strftime(
                         "%Y-%m-%d %H:%M:%S",
-                        time.localtime(
-                            first_query_time if first_query_time else time.time()
-                        ),
+                        time.localtime(first_query_time if first_query_time else time.time()),
                     ),
                 ]
             )
@@ -505,24 +483,29 @@ def search_database(entries):
                     "Son Sorgu Zamanı",
                     time.strftime(
                         "%Y-%m-%d %H:%M:%S",
-                        time.localtime(
-                            last_query_time if last_query_time else time.time()
-                        ),
+                        time.localtime(last_query_time if last_query_time else time.time()),
                     ),
                 ]
             )
             writer.writerow(["Toplam Sorgu Süresi (s)", total_duration])
             writer.writerow(["Toplam Kayıt Sayısı", total_records])
 
+        restrict_file(filename)
         messagebox.showinfo(
             "Bilgi",
-            f"Sonuçlar başarıyla {filename} dosyasına yazıldı. Toplam kayıt sayısı: {total_records}",
+            f"Sonuçlar başarıyla {filename} dosyasına yazıldı. "
+            f"Toplam kayıt sayısı: {total_records}",
         )
     finally:
         db.close()
 
 
 def main():
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s - %(levelname)s - %(message)s"))
+    logging.getLogger().addHandler(handler)
+    logging.getLogger().setLevel(logging.INFO)
+
     root = tk.Tk()
     root.title("101 Veri Yönetim Sistemi")
     root.geometry("450x550")

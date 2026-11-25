@@ -5,11 +5,11 @@ build-backend = "hatchling.build"
 [project]
 name = "dataprophet"
 version = "0.1.0"
-description = "Add your description here"
+description = "109m nüfus kayıtları üzerinde gelişmiş arama, aile ağacı ve adres/GSM sorgulama GUI'si"
 readme = "README.md"
-requires-python = ">=3.14"
+requires-python = ">=3.15"
 dependencies = [
-    "mysql-connector-python>=9.7.0",
+    "mysql-connector-python>=26.10.0",
 ]
 
 [project.scripts]
@@ -21,5 +21,15 @@ packages = ["src"]
 
 [dependency-groups]
 dev = [
-    "ruff>=0.15.18",
+    "ruff>=0.17.6",
+    "ty>=0.0.110",
 ]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.ty.environment]
+python-version = "3.15"

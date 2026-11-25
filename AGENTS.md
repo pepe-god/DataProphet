@@ -16,7 +16,7 @@ uv sync              # install/build after pyproject.toml changes
 - `src/` is the only package, built with hatchling (`[tool.hatch.build.targets.wheel]`)
 - Two separate GUI apps in one package: `src/main.py` (DataProphet) and `src/old101.py` (101)
 - MySQL databases: `101m`, `140gsm`, `adresv2`, `109m` — config via `src/config.ini` (not committed)
-- Python 3.14, managed by uv
+- Python 3.15, managed by uv
 
 ## Gotchas
 

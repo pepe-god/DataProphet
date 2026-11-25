@@ -2,9 +2,9 @@ import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from tkinter import messagebox, ttk
 
-from .family import FamilyService
 from .models import SEARCH_FIELDS_MAP
-from .search import SearchService
+from .services.family import FamilyService
+from .services.search import SearchService
 from .utils import is_valid_tc
 
 STATUS_READY = "Hazır"
@@ -19,7 +19,6 @@ class DataProphetApp:
         self.root.geometry("800x700")
         self.executor = ThreadPoolExecutor(max_workers=4)
         self.search_service = SearchService()
-        self.family_service = FamilyService()
 
         self._setup_styles()
         self._build_ui()
@@ -106,7 +105,9 @@ class DataProphetApp:
             entry.pack(side="right", fill="x", expand=True)
             self.search_entries[field] = entry
 
-        btn = tk.Button(
+        # Buton, alanların bittiği satırın hemen altına yerleşir
+        next_row = (len(SEARCH_FIELDS_MAP) + 1) // 2
+        self.search_button = tk.Button(
             container,
             text="ARAMAYI BAŞLAT",
             bg="#00b894",
@@ -117,7 +118,7 @@ class DataProphetApp:
             cursor="hand2",
             command=self._on_search_click,
         )
-        btn.grid(row=11, column=0, columnspan=2, pady=40, sticky="ew")
+        self.search_button.grid(row=next_row, column=0, columnspan=2, pady=40, sticky="ew")
 
     def _build_family_tab(self):
         container = tk.Frame(self.family_frame, bg="#2d3436", pady=60)
@@ -146,7 +147,7 @@ class DataProphetApp:
         self.family_entry.pack(padx=2, pady=2)
         self.family_entry.bind("<Return>", lambda e: self._on_family_click())
 
-        btn = tk.Button(
+        self.family_button = tk.Button(
             container,
             text="SOY AĞACINI ÇIKAR",
             bg="#0984e3",
@@ -158,16 +159,33 @@ class DataProphetApp:
             cursor="hand2",
             command=self._on_family_click,
         )
-        btn.pack(pady=40)
+        self.family_button.pack(pady=40)
+
+    def _set_busy(self):
+        """İş sürerken butonları kilitler."""
+        self.search_button.config(state="disabled")
+        self.family_button.config(state="disabled")
+
+    def _set_idle(self):
+        """İş bitince durum çubuğunu ve butonları eski haline getirir."""
+        self.status_var.set(STATUS_READY)
+        self.search_button.config(state="normal")
+        self.family_button.config(state="normal")
 
     def _on_search_click(self):
-        conds = {
-            k: v.get().strip()
-            for k, v in self.search_entries.items()
-            if v.get().strip()
-        }
+        conds = {}
+        for k, v in self.search_entries.items():
+            val = v.get().strip()
+            if val:
+                conds[k] = val
         if not conds:
             return
+        if any("%" in val for val in conds.values()) and not messagebox.askyesno(
+            "Geniş Tarama",
+            "Kriterlerden biri '%' içeriyor; bu tüm tabloyu tarar (108M satır).\nDevam edilsin mi?",
+        ):
+            return
+        self._set_busy()
         self.status_var.set("Arama yapılıyor...")
         self.executor.submit(self._run_search, conds)
 
@@ -176,37 +194,35 @@ class DataProphetApp:
         if not is_valid_tc(tc):
             messagebox.showwarning("Hata", "Geçersiz TC Numarası!")
             return
+        self._set_busy()
         self.status_var.set("Soy ağacı hazırlanıyor...")
         self.executor.submit(self._run_family, tc)
 
     def _run_search(self, conds):
         try:
             _, c, d = self.search_service.search(conds)
+            msg = f"{c} kayıt bulundu.\nSüre: {d:.2f}s"
+            if c >= 500_000:
+                msg += "\n\nDikkat: büyük sonuç kümesi, görüntüleme yavaş olabilir."
             self.root.after(
                 0,
-                lambda: messagebox.showinfo(
-                    "Tamamlandı", f"{c} kayıt bulundu.\nSüre: {d:.2f}s"
-                ),
+                lambda m=msg: messagebox.showinfo("Tamamlandı", m),
             )
         except Exception as exc:
             msg = str(exc)
-            self.root.after(
-                0, lambda m=msg: messagebox.showerror("Hata", f"Arama hatası: {m}")
-            )
+            self.root.after(0, lambda m=msg: messagebox.showerror("Hata", f"Arama hatası: {m}"))
         finally:
-            self.root.after(0, lambda: self.status_var.set(STATUS_READY))
+            self.root.after(0, self._set_idle)
 
     def _run_family(self, tc):
         try:
-            res = self.family_service.generate_tree(tc)
+            res = FamilyService().generate_tree(tc)
             self.root.after(0, lambda: messagebox.showinfo("Sonuç", res))
         except Exception as exc:
             msg = str(exc)
-            self.root.after(
-                0, lambda m=msg: messagebox.showerror("Hata", f"Soy ağacı hatası: {m}")
-            )
+            self.root.after(0, lambda m=msg: messagebox.showerror("Hata", f"Soy ağacı hatası: {m}"))
         finally:
-            self.root.after(0, lambda: self.status_var.set(STATUS_READY))
+            self.root.after(0, self._set_idle)
 
     def destroy(self):
         self.executor.shutdown(wait=False)
