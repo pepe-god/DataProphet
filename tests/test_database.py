@@ -75,7 +75,48 @@ class TestConfigPath(unittest.TestCase):
 class TestLoadConfig(_ProviderTestCase):
     def test_missing_file_raises_config_error_with_path(self):
         missing = self.tmpdir / "yok.ini"
-        os.environ["DATAPROPHET_CONFIG"] = str(missing)
+        with self.assertRaises(ConfigError) as ctx:
+            _load_config(str(missing))
+        self.assertIn(str(missing), str(ctx.exception))
+
+    def test_existing_file_parsed_without_interpolation(self):
+        path = self.tmpdir / "yuzde.ini"
+        path.write_text("[FULLDATA]\npassword = %100\n", encoding="utf-8")
+        config = _load_config(str(path))
+        self.assertIsInstance(config, configparser.ConfigParser)
+        self.assertEqual(config["FULLDATA"]["password"], "%100")
+
+
+class TestGetConfigCache(_ProviderTestCase):
+    def test_repeated_calls_reuse_cached_config(self):
+        self.write_config()
+        with mock.patch("src.database._load_config", wraps=_load_config) as loader:
+            first = DatabaseProvider._get_config()
+            second = DatabaseProvider._get_config()
+        self.assertIs(first, second)
+        self.assertEqual(loader.call_count, 1)
+
+    def test_path_change_triggers_reload(self):
+        self.write_config("a.ini", "[FULLDATA]\nhost = bir\n")
+        first = DatabaseProvider._get_config()
+        self.assertEqual(first["FULLDATA"]["host"], "bir")
+
+        self.write_config("b.ini", "[FULLDATA]\nhost = iki\n")
+        second = DatabaseProvider._get_config()
+        self.assertEqual(second["FULLDATA"]["host"], "iki")
+        self.assertEqual(DatabaseProvider._config_path, str(self.tmpdir / "b.ini"))
+
+    def test_path_change_reloads_in_any_order(self):
+        self.write_config("b.ini", "[FULLDATA]\nhost = iki\n")
+        DatabaseProvider._get_config()
+
+        self.write_config("a.ini", "[FULLDATA]\nhost = bir\n")
+        config = DatabaseProvider._get_config()
+        self.assertEqual(config["FULLDATA"]["host"], "bir")
+        self.assertEqual(DatabaseProvider._config_path, str(self.tmpdir / "a.ini"))
+
+    def test_failed_load_is_not_cached(self):
+        os.environ["DATAPROPHET_CONFIG"] = str(self.tmpdir / "yok.ini")
         with self.assertRaises(ConfigError):
             DatabaseProvider._get_config()
         self.assertIsNone(DatabaseProvider._config)
@@ -84,6 +125,55 @@ class TestLoadConfig(_ProviderTestCase):
     def test_success_after_failure_retries(self):
         os.environ["DATAPROPHET_CONFIG"] = str(self.tmpdir / "yok.ini")
         with self.assertRaises(ConfigError):
+            DatabaseProvider._get_config()
+        self.write_config()
+        config = DatabaseProvider._get_config()
+        self.assertIn("FULLDATA", config)
+
+
+class TestGetPool(_ProviderTestCase):
+    def test_int_params_converted_and_pool_kwargs(self):
+        self.write_config(
+            body=(
+                "[FULLDATA]\n"
+                "host = 127.0.0.1\n"
+                "port = 3307\n"
+                "connect_timeout = 5\n"
+                "read_timeout = 7\n"
+                "user = root\n"
+            )
+        )
+        sentinel = object()
+        with mock.patch(
+            "src.database.mysql.connector.pooling.MySQLConnectionPool", return_value=sentinel
+        ) as ctor:
+            pool = DatabaseProvider.get_pool("FULLDATA")
+
+        self.assertIs(pool, sentinel)
+        kwargs = ctor.call_args.kwargs
+        self.assertEqual(kwargs["port"], 3307)
+        self.assertEqual(kwargs["connect_timeout"], 5)
+        self.assertEqual(kwargs["read_timeout"], 7)
+        for key in ("port", "connect_timeout", "read_timeout"):
+            self.assertIs(type(kwargs[key]), int)
+        self.assertEqual(kwargs["host"], "127.0.0.1")
+        self.assertEqual(kwargs["user"], "root")
+        self.assertEqual(kwargs["pool_name"], "FULLDATA_pool")
+        self.assertEqual(kwargs["pool_size"], 10)
+        self.assertIs(kwargs["pool_reset_session"], True)
+
+    def test_cached_pool_returned_without_second_construction(self):
+        self.write_config()
+        with mock.patch("src.database.mysql.connector.pooling.MySQLConnectionPool") as ctor:
+            first = DatabaseProvider.get_pool("FULLDATA")
+            second = DatabaseProvider.get_pool("FULLDATA")
+        self.assertIs(first, second)
+        self.assertEqual(ctor.call_count, 1)
+        self.assertIs(DatabaseProvider._pools["FULLDATA"], first)
+
+    def test_missing_section_raises_with_path(self):
+        path = self.write_config(body="[DATABASE]\nhost = 127.0.0.1\n")
+        with self.assertRaises(ConfigError) as ctx:
             DatabaseProvider.get_pool("FULLDATA")
         self.assertIn("FULLDATA", str(ctx.exception))
         self.assertIn(str(path), str(ctx.exception))
@@ -93,6 +183,70 @@ class TestLoadConfig(_ProviderTestCase):
         os.environ["DATAPROPHET_CONFIG"] = str(self.tmpdir / "yok.ini")
         with self.assertRaises(ConfigError):
             DatabaseProvider.get_pool("FULLDATA")
+
+    def test_constructor_error_wrapped_and_logged(self):
+        self.write_config()
+        with (
+            mock.patch(
+                "src.database.mysql.connector.pooling.MySQLConnectionPool",
+                side_effect=RuntimeError("bağlantı yok"),
+            ) as ctor,
+            mock.patch("src.database.logging.exception") as log_exc,
+            self.assertRaises(ConnectionError) as ctx,
+        ):
+            DatabaseProvider.get_pool("FULLDATA")
+
+        self.assertIn("FULLDATA", str(ctx.exception))
+        self.assertIn("bağlantı yok", str(ctx.exception))
+        self.assertIsInstance(ctx.exception.__cause__, RuntimeError)
+        self.assertTrue(ctor.called)
+        log_exc.assert_called_once()
+        self.assertIn("FULLDATA", log_exc.call_args.args[0])
+        self.assertEqual(DatabaseProvider._pools, {})
+
+    def test_success_is_logged(self):
+        self.write_config()
+        with (
+            mock.patch(
+                "src.database.mysql.connector.pooling.MySQLConnectionPool", return_value=object()
+            ),
+            mock.patch("src.database.logging.info") as log_info,
+        ):
+            DatabaseProvider.get_pool("FULLDATA")
+        log_info.assert_called_once()
+        self.assertIn("FULLDATA", log_info.call_args.args[0])
+
+    def test_double_checked_lock_returns_race_winner(self):
+        # İlk kontrol boş görür; kilit alındıktan sonra başka iş parçacığının
+        # doldurduğu havuz döner ve yapıcı hiç çağrılmaz.
+        self.write_config()
+        raced_pool = object()
+        fake_pools = _RacePools("FULLDATA", raced_pool)
+        DatabaseProvider._pools = fake_pools
+        with mock.patch("src.database.mysql.connector.pooling.MySQLConnectionPool") as ctor:
+            pool = DatabaseProvider.get_pool("FULLDATA")
+        self.assertIs(pool, raced_pool)
+        self.assertEqual(fake_pools.calls, 2)
+        ctor.assert_not_called()
+
+
+class TestGetConnection(_ProviderTestCase):
+    def test_returns_pool_connection_when_pool_truthy(self):
+        connection = object()
+        pool = mock.Mock()
+        pool.get_connection.return_value = connection
+        with mock.patch.object(DatabaseProvider, "get_pool", return_value=pool):
+            self.assertIs(DatabaseProvider.get_connection("FULLDATA"), connection)
+        pool.get_connection.assert_called_once_with()
+
+    def test_honours_pool_get_connection_errors(self):
+        pool = mock.Mock()
+        pool.get_connection.side_effect = RuntimeError("havuz tükendi")
+        with (
+            mock.patch.object(DatabaseProvider, "get_pool", return_value=pool),
+            self.assertRaises(RuntimeError),
+        ):
+            DatabaseProvider.get_connection("FULLDATA")
 
 
 if __name__ == "__main__":

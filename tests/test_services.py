@@ -89,6 +89,154 @@ class _FakeConn:
         if self._close_error:
             raise self._close_error
 
+
+def _service_with_conn(testcase, conn):
+    """`_get_connection`'ı sahte bağlantıyla değiştirilmiş servis döndürür."""
+    patcher = patch.object(
+        BaseService, "_get_connection", return_value=contextlib.nullcontext(conn)
+    )
+    patcher.start()
+    testcase.addCleanup(patcher.stop)
+    return BaseService()
+
+
+class TestGetConnection(unittest.TestCase):
+    def test_provider_exception_becomes_query_error(self):
+        with (
+            patch(
+                "src.services.base.DatabaseProvider.get_connection",
+                side_effect=RuntimeError("havuz yok"),
+            ),
+            self.assertRaises(QueryError) as ctx,
+            BaseService()._get_connection("FULLDATA"),
+        ):
+            pass
+        self.assertIn("[FULLDATA]", str(ctx.exception))
+        self.assertIn("havuz yok", str(ctx.exception))
+
+    def test_none_connection_becomes_query_error(self):
+        with (
+            patch("src.services.base.DatabaseProvider.get_connection", return_value=None),
+            self.assertRaises(QueryError) as ctx,
+            BaseService()._get_connection("109m"),
+        ):
+            pass
+        self.assertIn("[109m]", str(ctx.exception))
+        self.assertIn("bağlantı havuzu yok", str(ctx.exception))
+
+    def test_yields_connection_and_closes_it(self):
+        conn = _FakeConn(_FakeCursor())
+        with (
+            patch("src.services.base.DatabaseProvider.get_connection", return_value=conn),
+            BaseService()._get_connection("FULLDATA") as yielded,
+        ):
+            self.assertIs(yielded, conn)
+            self.assertFalse(conn.closed)
+        self.assertTrue(conn.closed)
+
+    def test_connection_closed_when_body_raises(self):
+        conn = _FakeConn(_FakeCursor())
+        with (
+            patch("src.services.base.DatabaseProvider.get_connection", return_value=conn),
+            self.assertRaises(ValueError),
+            BaseService()._get_connection("FULLDATA"),
+        ):
+            raise ValueError("gövde hatası")
+        self.assertTrue(conn.closed)
+
+    def test_close_error_is_suppressed(self):
+        conn = _FakeConn(_FakeCursor(), close_error=RuntimeError("kapanmadı"))
+        with (
+            patch("src.services.base.DatabaseProvider.get_connection", return_value=conn),
+            BaseService()._get_connection("FULLDATA") as yielded,
+        ):
+            self.assertIs(yielded, conn)
+        self.assertTrue(conn.closed)
+
+
+class TestExecuteQuery(unittest.TestCase):
+    def test_returns_rows_and_closes_cursor(self):
+        cursor = _FakeCursor(rows=[{"TC": "1"}])
+        conn = _FakeConn(cursor)
+        service = _service_with_conn(self, conn)
+        rows = service.execute_query("FULLDATA", "SELECT 1", ("p",))
+        self.assertEqual(rows, [{"TC": "1"}])
+        self.assertEqual(cursor.executed, [("SELECT 1", ("p",))])
+        self.assertEqual(conn.cursor_kwargs, [{"dictionary": True}])
+        self.assertTrue(cursor.closed)
+
+    def test_execute_error_becomes_query_error(self):
+        cursor = _FakeCursor(fail_on_execute=True)
+        service = _service_with_conn(self, _FakeConn(cursor))
+        with self.assertRaises(QueryError) as ctx:
+            service.execute_query("FULLDATA", "SELECT 1")
+        self.assertIn("Sorgu: SELECT 1", str(ctx.exception))
+        self.assertTrue(cursor.closed)
+
+    def test_fetch_error_becomes_query_error(self):
+        cursor = _FakeCursor(fail_on_fetchall=True)
+        service = _service_with_conn(self, _FakeConn(cursor))
+        with self.assertRaises(QueryError) as ctx:
+            service.execute_query("109m", "SELECT 2")
+        self.assertIn("[109m]", str(ctx.exception))
+        self.assertIn("fetchall patladı", str(ctx.exception))
+
+    def test_full_data_errors_log_at_error_level(self):
+        service = _service_with_conn(self, _FakeConn(_FakeCursor(fail_on_execute=True)))
+        with self.assertLogs(level="DEBUG") as captured, self.assertRaises(QueryError):
+            service.execute_query("FULLDATA", "SELECT 1")
+        self.assertEqual(captured.records[0].levelno, logging.ERROR)
+
+    def test_other_sections_log_at_warning_level(self):
+        service = _service_with_conn(self, _FakeConn(_FakeCursor(fail_on_execute=True)))
+        with self.assertLogs(level="DEBUG") as captured, self.assertRaises(QueryError):
+            service.execute_query("109m", "SELECT 1")
+        self.assertEqual(captured.records[0].levelno, logging.WARNING)
+
+    def test_dynamic_full_data_name_logs_at_error_level(self):
+        section = "".join(["FULL", "DATA"])
+        service = _service_with_conn(self, _FakeConn(_FakeCursor(fail_on_execute=True)))
+        with self.assertLogs(level="DEBUG") as captured, self.assertRaises(QueryError):
+            service.execute_query(section, "SELECT 1")
+        self.assertEqual(captured.records[0].levelno, logging.ERROR)
+
+    def test_section_name_sorting_does_not_decide_level(self):
+        # Yalnızca tam FULLDATA eşleşmesi ERROR üretmeli; "ZZZ" >= "FULLDATA" olsa da değil.
+        service = _service_with_conn(self, _FakeConn(_FakeCursor(fail_on_execute=True)))
+        with self.assertLogs(level="DEBUG") as captured, self.assertRaises(QueryError):
+            service.execute_query("ZZZ", "SELECT 1")
+        self.assertEqual(captured.records[0].levelno, logging.WARNING)
+
+    def test_error_level_is_keyword_only(self):
+        with self.assertRaises(TypeError):
+            _raise_query_error("SELECT 1", RuntimeError("x"), "109m")
+
+
+class TestExecuteQueryWithConn(unittest.TestCase):
+    def test_missing_connection_raises_query_error(self):
+        with self.assertRaises(QueryError) as ctx:
+            BaseService().execute_query_with_conn(None, "SELECT 1")
+        self.assertIn("SELECT 1", str(ctx.exception))
+        self.assertIn("Bağlantı yok", str(ctx.exception))
+
+    def test_returns_rows(self):
+        cursor = _FakeCursor(rows=[{"AD": "ALİ"}])
+        conn = _FakeConn(cursor)
+        rows = BaseService().execute_query_with_conn(conn, "SELECT 1", ("p",))
+        self.assertEqual(rows, [{"AD": "ALİ"}])
+        self.assertEqual(cursor.executed, [("SELECT 1", ("p",))])
+        self.assertEqual(conn.cursor_kwargs, [{"dictionary": True}])
+        self.assertTrue(cursor.closed)
+
+    def test_query_error_has_no_section_prefix(self):
+        cursor = _FakeCursor(fail_on_execute=True)
+        with self.assertRaises(QueryError) as ctx:
+            BaseService().execute_query_with_conn(_FakeConn(cursor), "SELECT 3")
+        message = str(ctx.exception)
+        self.assertTrue(message.startswith("sorgu hatası: execute patladı"))
+        self.assertIn("Sorgu: SELECT 3", message)
+
+
 class TestIterQuery(unittest.TestCase):
     def _service(self, cursor):
         return _service_with_conn(self, _FakeConn(cursor))
@@ -112,6 +260,81 @@ class TestIterQuery(unittest.TestCase):
             list(self._service(cursor).iter_query("109m", "SELECT 1"))
         self.assertIn("Sorgu: SELECT 1", str(ctx.exception))
         self.assertTrue(cursor.closed)
+
+    def test_yields_batches_until_empty_with_batch_size_and_params(self):
+        cursor = _FakeCursor([[{"TC": "1"}], [{"TC": "2"}]])
+        conn = _FakeConn(cursor)
+        batches = list(
+            _service_with_conn(self, conn).iter_query("109m", "SELECT 1", ("p",), batch_size=2)
+        )
+        self.assertEqual(batches, [[{"TC": "1"}], [{"TC": "2"}]])
+        self.assertEqual(cursor.executed, [("SELECT 1", ("p",))])
+        self.assertEqual(cursor.fetch_sizes, [2, 2, 2])
+        self.assertEqual(conn.cursor_kwargs, [{"dictionary": True, "buffered": False}])
+        self.assertTrue(cursor.closed)
+
+    def test_default_batch_size_is_5000(self):
+        cursor = _FakeCursor([[{"TC": "1"}]])
+        list(self._service(cursor).iter_query("109m", "SELECT 1"))
+        self.assertEqual(cursor.fetch_sizes, [5000, 5000])
+
+    def test_full_data_logs_error_on_execute_failure(self):
+        cursor = _FakeCursor(fail_on_execute=True)
+        with self.assertLogs(level="DEBUG") as captured, self.assertRaises(QueryError):
+            list(self._service(cursor).iter_query("FULLDATA", "SELECT 1"))
+        self.assertEqual(captured.records[-1].levelno, logging.ERROR)
+
+    def test_other_sections_log_warning_on_execute_failure(self):
+        cursor = _FakeCursor(fail_on_execute=True)
+        with self.assertLogs(level="DEBUG") as captured, self.assertRaises(QueryError):
+            list(self._service(cursor).iter_query("109m", "SELECT 1"))
+        self.assertEqual(captured.records[-1].levelno, logging.WARNING)
+
+    def test_dynamic_full_data_name_still_logs_error(self):
+        # Değer eşitliği (identity değil) ölçülür: DB'den gelen section adı
+        # sabit literal ile aynı nesne olmak zorunda değildir.
+        section = "".join(["FULL", "DATA"])
+        cursor = _FakeCursor(fail_on_execute=True)
+        with self.assertLogs(level="DEBUG") as captured, self.assertRaises(QueryError):
+            list(self._service(cursor).iter_query(section, "SELECT 1"))
+        self.assertEqual(captured.records[-1].levelno, logging.ERROR)
+
+    def test_full_data_logs_error_on_fetch_failure(self):
+        cursor = _FakeCursor(fail_on_fetch=True)
+        with self.assertLogs(level="DEBUG") as captured, self.assertRaises(QueryError):
+            list(self._service(cursor).iter_query("FULLDATA", "SELECT 1"))
+        self.assertEqual(captured.records[-1].levelno, logging.ERROR)
+
+    def test_other_sections_log_warning_on_fetch_failure(self):
+        cursor = _FakeCursor(fail_on_fetch=True)
+        with self.assertLogs(level="DEBUG") as captured, self.assertRaises(QueryError):
+            list(self._service(cursor).iter_query("109m", "SELECT 1"))
+        self.assertEqual(captured.records[-1].levelno, logging.WARNING)
+
+    def test_dynamic_full_data_name_logs_error_on_fetch_failure(self):
+        section = "".join(["FULL", "DATA"])
+        cursor = _FakeCursor(fail_on_fetch=True)
+        with self.assertLogs(level="DEBUG") as captured, self.assertRaises(QueryError):
+            list(self._service(cursor).iter_query(section, "SELECT 1"))
+        self.assertEqual(captured.records[-1].levelno, logging.ERROR)
+
+    def test_section_sorting_does_not_decide_execute_level(self):
+        cursor = _FakeCursor(fail_on_execute=True)
+        with self.assertLogs(level="DEBUG") as captured, self.assertRaises(QueryError):
+            list(self._service(cursor).iter_query("ZZZ", "SELECT 1"))
+        self.assertEqual(captured.records[-1].levelno, logging.WARNING)
+
+    def test_section_sorting_does_not_decide_fetch_level(self):
+        cursor = _FakeCursor(fail_on_fetch=True)
+        with self.assertLogs(level="DEBUG") as captured, self.assertRaises(QueryError):
+            list(self._service(cursor).iter_query("ZZZ", "SELECT 1"))
+        self.assertEqual(captured.records[-1].levelno, logging.WARNING)
+
+    def test_cursor_close_error_is_suppressed(self):
+        cursor = _FakeCursor([[{"TC": "1"}]], fail_on_close=True)
+        batches = list(self._service(cursor).iter_query("109m", "SELECT 1"))
+        self.assertEqual(batches, [[{"TC": "1"}]])
+
 
 class TestBuildQueryCondition(unittest.TestCase):
     def test_birth_year_uses_left(self):
@@ -202,6 +425,52 @@ class TestSaveToCsv(unittest.TestCase):
     def test_successful_file_is_owner_only(self):
         BaseService().save_to_csv("izin.csv", ["AD"], [["ALİ"]])
         self.assertEqual(stat.S_IMODE(os.stat("izin.csv").st_mode), 0o600)
+
+    def test_missing_parent_directories_are_created(self):
+        path = os.path.join("alt", "dizin", "arama.csv")
+        self.assertEqual(BaseService().save_to_csv(path, ["AD"], [["ALİ"]]), path)
+        self.assertTrue(os.path.isdir(os.path.join("alt", "dizin")))
+        self.assertTrue(os.path.exists(path))
+
+    def test_existing_parent_directory_is_reused(self):
+        os.makedirs("mevcut")
+        path = os.path.join("mevcut", "arama.csv")
+        self.assertEqual(BaseService().save_to_csv(path, ["AD"], [["ALİ"]]), path)
+        self.assertTrue(os.path.exists(path))
+
+    def test_metadata_skipped_when_not_given(self):
+        BaseService().save_to_csv("sade.csv", ["AD"], [["ALİ"]])
+        self.assertFalse(os.path.exists("sade.csv.meta.txt"))
+
+    def test_metadata_write_failure_removes_csv_and_restricts_it(self):
+        from src.utils import restrict_file as real_restrict_file
+
+        observed = {}
+
+        def _spy(path):
+            real_restrict_file(path)
+            with contextlib.suppress(OSError):
+                observed["mode"] = stat.S_IMODE(os.stat(path).st_mode)
+
+        with (
+            patch.object(BaseService, "_write_metadata", side_effect=OSError("disk dolu")),
+            patch("src.services.base.restrict_file", side_effect=_spy),
+            self.assertRaises(OSError),
+        ):
+            BaseService().save_to_csv("meta.csv", ["AD"], [["ALİ"]], metadata={"adet": 1})
+        self.assertEqual(observed["mode"], 0o600)
+        self.assertFalse(os.path.exists("meta.csv"))
+        self.assertFalse(os.path.exists("meta.csv.meta.txt"))
+
+    def test_row_write_failure_removes_partial_file(self):
+        def _rows():
+            yield ["ALİ"]
+            raise RuntimeError("disk doldu")
+
+        with self.assertRaises(RuntimeError):
+            BaseService().save_to_csv("bozuk.csv", ["AD"], _rows())
+        self.assertFalse(os.path.exists("bozuk.csv"))
+
 
 if __name__ == "__main__":
     unittest.main()

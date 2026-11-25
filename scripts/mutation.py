@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Hedefli mutasyon testi: cosmic-ray'i geçici bir kopyada çalıştırır.
+
+Gerçek ağaç hiç değişmez; her modül kendi oturumunda yalnız ilgili test
+modülleriyle koşar. Anotasyonlardaki `|` (PEP 604) mutantları davranış
+değiştirmediği için eşdeğer sayılır ve skordan çıkarılır.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+COSMIC_RAY = Path(sys.executable).with_name("cosmic-ray")
+
+MODULE_TESTS: dict[str, list[str]] = {
+    "src/utils.py": ["tests.test_utils"],
+    "src/models.py": ["tests.test_models"],
+    "src/paths.py": ["tests.test_paths"],
+    "src/database.py": ["tests.test_database"],
+    "src/services/base.py": ["tests.test_services", "tests.test_search"],
+    "src/services/search.py": ["tests.test_search"],
+    "src/services/family.py": ["tests.test_family"],
+    "src/gui.py": ["tests.test_gui"],
+}
+
+# GUI'de yalnız davranış taşıyan işleyiciler mutate edilir; yerleşim kodu
+# (stilller, widget kurulumu) mutasyon skoruna katılmaz.
+MODULE_FUNCTIONS: dict[str, set[str]] = {
+    "src/gui.py": {
+        "_set_busy",
+        "_set_idle",
+        "_on_search_click",
+        "_on_family_click",
+        "_run_search",
+        "_run_family",
+        "run",
+        "destroy",
+    },
+}
+
+ANNOTATION_OPERATOR_PREFIX = "core/ReplaceBinaryOperator_BitOr_"
+TIMEOUT_SECONDS = 30.0
+
+
+def _run(command: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        command,
+        cwd=cwd,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+def _prepare_tree(temp_root: Path) -> None:
+    """Yalnız kaynak ve testleri kopyala; db/index/venv taşınmaz."""
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache")
+    for name in ("src", "tests"):
+        shutil.copytree(PROJECT_ROOT / name, temp_root / name, ignore=ignore)
+
+
+def _write_config(temp_root: Path, module: str, tests: list[str]) -> Path:
+    test_command = " ".join([sys.executable, "-m", "unittest", *tests])
+    config = (
+        "[cosmic-ray]\n"
+        f'module-path = "{module}"\n'
+        f"timeout = {TIMEOUT_SECONDS}\n"
+        f"test-command = {json.dumps(test_command)}\n"
+        "\n"
+        "[cosmic-ray.distributor]\n"
+        'name = "local"\n'
+    )
+    path = temp_root / "cosmic-ray.toml"
+    path.write_text(config, encoding="utf-8")
+    return path
+
+
+def _filter_mutants(session: Path, module: str) -> None:
+    con = sqlite3.connect(session)
+    try:
+        allowed = MODULE_FUNCTIONS.get(module)
+        if allowed:
+            placeholders = ", ".join("?" for _ in allowed)
+            con.execute(
+                "DELETE FROM work_items WHERE job_id IN ("
+                "SELECT job_id FROM mutation_specs "
+                f"WHERE module_path = ? AND definition_name NOT IN ({placeholders}))",
+                (module, *sorted(allowed)),
+            )
+        con.execute(
+            "DELETE FROM work_items WHERE job_id IN ("
+            "SELECT job_id FROM mutation_specs WHERE operator_name LIKE ?)",
+            (f"{ANNOTATION_OPERATOR_PREFIX}%",),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+
+def _collect(
+    session: Path,
+) -> tuple[list[tuple[str, str]], list[tuple[str, int, str, str, str]]]:
+    con = sqlite3.connect(session)
+    try:
+        rows = con.execute(
+            "SELECT m.module_path, lower(r.test_outcome), m.start_pos_row, "
+            "m.operator_name, m.definition_name, r.diff "
+            "FROM work_results r JOIN mutation_specs m ON m.job_id = r.job_id"
+        ).fetchall()
+    finally:
+        con.close()
+    outcomes: list[tuple[str, str]] = []
+    survivors: list[tuple[str, int, str, str, str]] = []
+    for module, outcome, row, operator, definition, diff in rows:
+        outcomes.append((str(module), str(outcome)))
+        if outcome == "survived":
+            survivors.append(
+                (str(module), int(row), str(operator), str(definition), str(diff or ""))
+            )
+    return outcomes, survivors
+
+
+def _score(counts: dict[str, int]) -> float:
+    detected = counts.get("killed", 0) + counts.get("timeout", 0)
+    relevant = detected + counts.get("survived", 0)
+    return 100.0 * detected / relevant if relevant else 100.0
+
+
+def _run_module(
+    module: str, temp_root: Path, session: Path
+) -> tuple[dict[str, int], list[tuple[str, int, str, str, str]]]:
+    config = _write_config(temp_root, module, MODULE_TESTS[module])
+    baseline = _run([str(COSMIC_RAY), "baseline", str(config)], cwd=temp_root)
+    if baseline.returncode != 0:
+        sys.stderr.write(baseline.stdout + baseline.stderr)
+        raise SystemExit(f"{module}: baseline testleri başarısız")
+
+    init = _run([str(COSMIC_RAY), "init", "--force", str(config), str(session)], cwd=temp_root)
+    if init.returncode != 0:
+        sys.stderr.write(init.stdout + init.stderr)
+        raise SystemExit(f"{module}: cosmic-ray init başarısız")
+
+    _filter_mutants(session, module)
+    result = _run([str(COSMIC_RAY), "exec", str(config), str(session)], cwd=temp_root)
+    if result.returncode != 0:
+        sys.stderr.write(result.stdout + result.stderr)
+        raise SystemExit(f"{module}: cosmic-ray exec başarısız")
+
+    outcomes, survivors = _collect(session)
+    counts: dict[str, int] = {}
+    for _, outcome in outcomes:
+        counts[outcome] = counts.get(outcome, 0) + 1
+    return counts, survivors
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--module",
+        action="append",
+        choices=sorted(MODULE_TESTS),
+        help="yalnız bu modülü çalıştır (birden fazla verilebilir)",
+    )
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=0.0,
+        help="asgari mutasyon skoru (yüzde); altında exit=1",
+    )
+    parser.add_argument("--keep", action="store_true", help="geçici kopyayı silme")
+    parser.add_argument(
+        "--show-survivors",
+        action="store_true",
+        help="hayatta kalan mutantların konumunu ve diff'ini yaz",
+    )
+    args = parser.parse_args()
+
+    if not COSMIC_RAY.exists():
+        raise SystemExit(f"cosmic-ray bulunamadı: {COSMIC_RAY}")
+
+    modules = args.module or list(MODULE_TESTS)
+    temp_root = Path(tempfile.mkdtemp(prefix="dataprophet-mut-"))
+    totals: dict[str, int] = {}
+    module_counts: dict[str, dict[str, int]] = {}
+    all_survivors: list[tuple[str, int, str, str, str]] = []
+    try:
+        _prepare_tree(temp_root)
+        for module in modules:
+            session = temp_root / f"{module.replace('/', '_')}.sqlite"
+            counts, survivors = _run_module(module, temp_root, session)
+            module_counts[module] = counts
+            all_survivors.extend(survivors)
+            for outcome, count in counts.items():
+                totals[outcome] = totals.get(outcome, 0) + count
+    finally:
+        if args.keep:
+            print(f"geçici kopya: {temp_root}")
+        else:
+            shutil.rmtree(temp_root, ignore_errors=True)
+
+    print()
+    print(
+        f"{'modül':<28} {'öldürülen':>9} {'hayatta':>8} "
+        f"{'zaman aşımı':>11} {'geçersiz':>8} {'skor':>7}"
+    )
+    for module, counts in module_counts.items():
+        print(
+            f"{module:<28} {counts.get('killed', 0):>9} "
+            f"{counts.get('survived', 0):>8} {counts.get('timeout', 0):>11} "
+            f"{counts.get('incompetent', 0):>8} {_score(counts):>6.1f}%"
+        )
+    total_score = _score(totals)
+    print(
+        f"{'TOPLAM':<28} {totals.get('killed', 0):>9} "
+        f"{totals.get('survived', 0):>8} {totals.get('timeout', 0):>11} "
+        f"{totals.get('incompetent', 0):>8} {total_score:>6.1f}%"
+    )
+    if args.show_survivors and all_survivors:
+        print("\nHayatta kalanlar:")
+        for module, row, operator, definition, diff in all_survivors:
+            print(f"  {module}:{row} {definition} [{operator}]")
+            for line in diff.splitlines():
+                if line.startswith(("+++", "---")):
+                    continue
+                if line.startswith(("+", "-")):
+                    print(f"    {line}")
+    print(f"eşik: {args.threshold:.1f}% — {'GEÇTİ' if total_score >= args.threshold else 'KALDI'}")
+    return 0 if total_score >= args.threshold else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
