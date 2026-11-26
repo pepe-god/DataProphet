@@ -1,5 +1,4 @@
 import configparser
-import csv
 import logging
 import time
 from collections.abc import Generator
@@ -10,8 +9,10 @@ from typing import Any
 import mysql.connector
 
 from ..paths import CONFIG_PATH, INDEX_DIR, ensure_index_dir
-from ..services.base import build_query_condition, like_param
-from ..utils import csv_cell, is_valid_tc, restrict_file, safe_filename, unique_path
+from ..services.base import WHERE_PARENTS, build_conditions, parent_criteria
+from ..services.gsm import GsmStore
+from ..utils import INT_PARAMS as INT_PARAMS
+from ..utils import coerce_ints, csv_cell, is_valid_tc, safe_filename, unique_path, write_csv
 
 LOG = logging.getLogger(__name__)
 
@@ -58,7 +59,6 @@ CSV_HEADER_SEARCH = [
 ]
 CSV_HEADER_TREE = ["Kategori", *CSV_HEADER_SEARCH, "GSM"]
 PAGE_SIZE = 5000
-INT_PARAMS = ("port", "connect_timeout", "read_timeout")
 
 
 class Old101Error(RuntimeError):
@@ -79,19 +79,10 @@ def read_config(path: Path | None = None) -> tuple[dict[str, Any], dict[str, Any
     if section not in parser or "GSMDATA" not in parser:
         raise Old101Error("OLD101 (veya DATABASE) ve GSMDATA bölümleri gerekli")
 
-    def params(name: str) -> dict[str, Any]:
-        values: dict[str, Any] = dict(parser[name])
-        for key in INT_PARAMS:
-            if key in values:
-                try:
-                    values[key] = int(values[key])
-                except (TypeError, ValueError) as exc:
-                    raise Old101Error(
-                        f"'{name}' bölümünde {key} sayı değil: {values[key]!r}"
-                    ) from exc
-        return values
-
-    return params(section), params("GSMDATA")
+    return (
+        coerce_ints(dict(parser[section]), section, Old101Error),
+        coerce_ints(dict(parser["GSMDATA"]), "GSMDATA", Old101Error),
+    )
 
 
 class Old101Service:
@@ -156,36 +147,28 @@ class Old101Service:
             return []
         return Old101Service._rows(
             cursor,
-            f"SELECT {', '.join(FIELDS)} FROM `101m` WHERE ANNETC = %s OR BABATC = %s",
+            f"SELECT {', '.join(FIELDS)} FROM `101m` WHERE {WHERE_PARENTS}",
             (tc, tc),
         )
 
     @staticmethod
     def _siblings(cursor: Any, person: dict) -> list[dict]:
-        clauses: list[str] = []
-        params: list[str] = []
-        for field in ("ANNETC", "BABATC"):
-            value = str(person.get(field) or "")
-            if is_valid_tc(value):
-                clauses.append(f"{field} = %s")
-                params.append(value)
-        if not clauses:
+        criteria, params = parent_criteria(
+            str(person.get("ANNETC") or ""),
+            str(person.get("BABATC") or ""),
+            str(person.get("TC") or ""),
+        )
+        if not criteria:
             return []
-        params.append(str(person.get("TC") or ""))
         return Old101Service._rows(
             cursor,
-            f"SELECT {', '.join(FIELDS)} FROM `101m` WHERE ({' OR '.join(clauses)}) AND TC != %s",
+            f"SELECT {', '.join(FIELDS)} FROM `101m` WHERE {criteria}",
             tuple(params),
         )
 
     @staticmethod
-    def _gsm(cursor: Any, tc: str, cache: dict[str, str]) -> str:
-        if tc in cache:
-            return cache[tc]
-        rows = Old101Service._rows(cursor, "SELECT GSM FROM `140gsm` WHERE TC = %s", (tc,))
-        value = ", ".join(str(row["GSM"]) for row in rows if row.get("GSM")) or "Yok"
-        cache[tc] = value
-        return value
+    def _gsm(tc: str, cache: GsmStore) -> str:
+        return ", ".join(cache.for_tc(tc)) or "Yok"
 
     @staticmethod
     def _cell(person: dict, category: str, gsm: str) -> list[str]:
@@ -200,19 +183,6 @@ class Old101Service:
         ensure_index_dir()
         return unique_path(INDEX_DIR / name)
 
-    @staticmethod
-    def _write(path: Path, header: list[str], rows: list[list[str]]) -> None:
-        try:
-            with open(path, "w", encoding="utf-8", newline="") as handle:
-                writer = csv.writer(handle)
-                writer.writerow(header)
-                writer.writerows(rows)
-        except BaseException:
-            path.unlink(missing_ok=True)
-            raise
-        finally:
-            restrict_file(path)
-
     def family_tree(self, tc: str) -> tuple[str, int]:
         """Soy ağacını CSV'ye yazar; (sonuç mesajı, satır sayısı) döner."""
         if not is_valid_tc(tc):
@@ -223,14 +193,12 @@ class Old101Service:
             if main is None:
                 return "Kayıt bulunamadı.", 0
 
-            gsm_cache: dict[str, str] = {}
+            gsm_cache = GsmStore(lambda query, params: self._rows(gsm_cursor, query, params))
             rows: list[list[str]] = []
 
             def add(person: dict, category: str) -> None:
                 person_tc = str(person.get("TC") or "")
-                gsm = (
-                    self._gsm(gsm_cursor, person_tc, gsm_cache) if is_valid_tc(person_tc) else "Yok"
-                )
+                gsm = self._gsm(person_tc, gsm_cache) if is_valid_tc(person_tc) else "Yok"
                 rows.append(self._cell(person, category, gsm))
 
             add(main, "Ana Kayıt")
@@ -277,7 +245,7 @@ class Old101Service:
 
         name = safe_filename(f"{main.get('ADI', '')}_{main.get('SOYADI', '')}")
         path = self._target(f"{name}.csv")
-        self._write(path, CSV_HEADER_TREE, rows)
+        write_csv(path, CSV_HEADER_TREE, rows)
         return f"Kaydedildi: {path}", len(rows)
 
     def search(self, criteria: dict[str, str]) -> tuple[str, int, float]:
@@ -293,12 +261,7 @@ class Old101Service:
         if conds.get("TC") and not is_valid_tc(conds["TC"]):
             raise ValueError("Geçersiz TC kimlik numarası.")
 
-        clauses: list[str] = []
-        params: list[str] = []
-        for field, value in conds.items():
-            like = "%" in value
-            clauses.append(build_query_condition(field, value))
-            params.append(like_param(value) if like else value)
+        clauses, params = build_conditions(conds)
         query = f"SELECT {', '.join(FIELDS)} FROM `101m` WHERE {' AND '.join(clauses)}"
 
         main_cfg, _ = read_config(self.config_path)
@@ -309,9 +272,9 @@ class Old101Service:
         try:
             cursor = conn.cursor(dictionary=True)
             try:
-                with open(path, "w", encoding="utf-8", newline="") as handle:
-                    writer = csv.writer(handle)
-                    writer.writerow(CSV_HEADER_SEARCH)
+
+                def rows():
+                    nonlocal count
                     offset = 0
                     while True:
                         batch = self._rows(
@@ -322,23 +285,19 @@ class Old101Service:
                         if not batch:
                             break
                         for row in batch:
-                            writer.writerow([csv_cell(row.get(field, "")) for field in FIELDS])
-                        count += len(batch)
+                            yield [csv_cell(row.get(field, "")) for field in FIELDS]
+                            count += 1
                         offset += PAGE_SIZE
-                    writer.writerow([])
-                    writer.writerow(
-                        [
-                            "Arama Kriterleri",
-                            ", ".join(f"{k}={csv_cell(v)}" for k, v in conds.items()),
-                        ]
-                    )
-                    writer.writerow(["Toplam Kayıt Sayısı", count])
+                    yield []
+                    yield [
+                        "Arama Kriterleri",
+                        ", ".join(f"{k}={csv_cell(v)}" for k, v in conds.items()),
+                    ]
+                    yield ["Toplam Kayıt Sayısı", count]
+
+                write_csv(path, CSV_HEADER_SEARCH, rows())
             finally:
                 cursor.close()
-        except BaseException:
-            path.unlink(missing_ok=True)
-            raise
         finally:
             conn.close()
-            restrict_file(path)
         return str(path), count, time.monotonic() - start

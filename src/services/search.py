@@ -1,15 +1,11 @@
-import contextlib
-import csv
 import logging
-import os
 import time
 from datetime import datetime
-from pathlib import Path
 
 from ..models import DB_FIELDS_LIST
 from ..paths import INDEX_DIR, ensure_index_dir
-from ..utils import csv_cell, mask_tc, restrict_file, unique_path
-from .base import BaseService, QueryError, build_query_condition, like_param
+from ..utils import csv_cell, format_criteria, mask_value, unique_path, write_csv
+from .base import BaseService, QueryError, build_conditions
 
 __all__ = ["QueryError", "SearchService"]
 _SEARCH_FIELDS = frozenset(DB_FIELDS_LIST)
@@ -17,16 +13,10 @@ _SEARCH_FIELDS = frozenset(DB_FIELDS_LIST)
 
 class SearchService(BaseService):
     def _build_conditions(self, conditions: dict[str, str]) -> tuple[list[str], tuple[object, ...]]:
-        clauses: list[str] = []
-        params: list[object] = []
         for field, value in conditions.items():
-            if field not in _SEARCH_FIELDS or not value:
-                continue
-            shown = mask_tc(value) if field == "TC" else "***"
-            logging.debug(f"  [Kriter] {field}: {shown}")
-            like = "%" in value
-            clauses.append(build_query_condition(field, value))
-            params.append(like_param(value) if like else value)
+            if field in _SEARCH_FIELDS and value:
+                logging.debug(f"  [Kriter] {field}: {mask_value(field, value)}")
+        clauses, params = build_conditions(conditions, allowed=_SEARCH_FIELDS, skip_empty=True)
         return clauses, tuple(params)
 
     def search(
@@ -53,40 +43,26 @@ class SearchService(BaseService):
 
         start = time.monotonic()
         count = 0
-        try:
-            fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-                os.fchmod(f.fileno(), 0o600)
-                writer = csv.writer(f)
-                writer.writerow(DB_FIELDS_LIST)
-                for batch in self.iter_query("FULLDATA", query, tuple(params)):
-                    for row in batch:
-                        writer.writerow([csv_cell(row.get(field, "")) for field in DB_FIELDS_LIST])
-                        count += 1
-        except BaseException:
-            # Yarım dosya PII taşır ve eksik olduğu halde tam sanılabilir.
-            restrict_file(filename)
-            with contextlib.suppress(OSError):
-                filename.unlink()
-            with contextlib.suppress(OSError):
-                Path(f"{filename}.meta.txt").unlink()
-            raise
-        duration = time.monotonic() - start
-        restrict_file(filename)
-        self._write_metadata(
-            str(filename),
-            {
+        duration = 0.0
+
+        def rows():
+            nonlocal count
+            for batch in self.iter_query("FULLDATA", query, tuple(params)):
+                for row in batch:
+                    count += 1
+                    yield [csv_cell(row.get(field, "")) for field in DB_FIELDS_LIST]
+
+        def metadata():
+            nonlocal duration
+            duration = time.monotonic() - start
+            return {
                 "tarih": datetime.now().isoformat(timespec="seconds"),
-                "kriter": ", ".join(
-                    f"{k}={mask_tc(v) if k == 'TC' else '***'}"
-                    for k, v in conditions.items()
-                    if v and k in _SEARCH_FIELDS
-                )
-                or "yok",
+                "kriter": format_criteria(conditions, allowed=_SEARCH_FIELDS),
                 "satir": str(count),
                 "sure": f"{duration:.2f}s",
-            },
-        )
+            }
+
+        write_csv(filename, DB_FIELDS_LIST, rows(), metadata_factory=metadata)
 
         logging.info(f"Sorgu tamamlandı. {count} kayıt bulundu. (Süre: {duration:.2f}s)")
         logging.info("--- Arama İşlemi Bitti ---")

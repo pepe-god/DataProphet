@@ -1,21 +1,22 @@
 import contextlib
-import csv
 import logging
-import os
+from collections.abc import Container
 from contextlib import contextmanager
 from typing import Any, NoReturn
 
 from ..database import DatabaseProvider
-from ..utils import is_valid_tc, restrict_file
+from ..utils import is_valid_tc, write_csv, write_metadata
 
 WHERE_PARENTS = "ANNETC = %s OR BABATC = %s"
 
 
 def _raise_query_error(
-    query: str, exc: Exception, *, section: str = "", level: int = logging.WARNING
+    query: str, exc: Exception, *, section: str = "", level: int | None = None
 ) -> NoReturn:
     """Sorgu hatasını loglar ve `QueryError` olarak yeniden fırlatır."""
     prefix = f"[{section}] " if section else ""
+    if level is None:
+        level = logging.ERROR if section == "FULLDATA" else logging.WARNING
     logging.log(level, f"{prefix}Sorgu hatası: {exc}\nSorgu: {query}")
     raise QueryError(f"{prefix}sorgu hatası: {exc}\nSorgu: {query}") from exc
 
@@ -33,19 +34,42 @@ def like_param(value: str) -> str:
     return value.replace("\\", "\\\\").replace("_", "\\_")
 
 
-def build_parent_criteria(person) -> tuple[str, list]:
-    clauses, params = [], []
-    if is_valid_tc(person.ANNETC):
+def build_conditions(
+    items: dict[str, str], *, allowed: Container[str] | None = None, skip_empty: bool = False
+) -> tuple[list[str], list[object]]:
+    """Koşul ve parametre listelerini tek kuraldan üretir."""
+    clauses: list[str] = []
+    params: list[object] = []
+    for field, value in items.items():
+        if allowed is not None and field not in allowed:
+            continue
+        if skip_empty and not value:
+            continue
+        like = "%" in value
+        clauses.append(build_query_condition(field, value))
+        params.append(like_param(value) if like else value)
+    return clauses, params
+
+
+def parent_criteria(
+    mother_tc: str | None, father_tc: str | None, self_tc: str
+) -> tuple[str, list[str]]:
+    """Geçerli ebeveyn TC'lerinden `ANNETC/BABATC` koşulunu kurar."""
+    clauses: list[str] = []
+    params: list[str] = []
+    if is_valid_tc(mother_tc):
         clauses.append("ANNETC = %s")
-        params.append(person.ANNETC)
-    if is_valid_tc(person.BABATC):
+        params.append(mother_tc or "")
+    if is_valid_tc(father_tc):
         clauses.append("BABATC = %s")
-        params.append(person.BABATC)
+        params.append(father_tc or "")
     if not clauses:
         return "", []
-    criteria = f"({' OR '.join(clauses)}) AND TC != %s"
-    params.append(person.TC)
-    return criteria, params
+    return f"({' OR '.join(clauses)}) AND TC != %s", [*params, self_tc]
+
+
+def build_parent_criteria(person) -> tuple[str, list]:
+    return parent_criteria(person.ANNETC, person.BABATC, person.TC)
 
 
 class QueryError(RuntimeError):
@@ -76,12 +100,7 @@ class BaseService:
                     cursor.execute(query, params)
                     return cursor.fetchall()
             except Exception as e:
-                _raise_query_error(
-                    query,
-                    e,
-                    section=section,
-                    level=logging.ERROR if section == "FULLDATA" else logging.WARNING,
-                )
+                _raise_query_error(query, e, section=section)
 
     def execute_query_with_conn(self, conn, query: str, params: tuple = ()) -> list[dict]:
         if not conn:
@@ -102,24 +121,14 @@ class BaseService:
                 try:
                     cursor.execute(query, params)
                 except Exception as e:
-                    _raise_query_error(
-                        query,
-                        e,
-                        section=section,
-                        level=logging.ERROR if section == "FULLDATA" else logging.WARNING,
-                    )
+                    _raise_query_error(query, e, section=section)
                 while True:
                     try:
                         batch = cursor.fetchmany(batch_size)
                     except Exception as e:
                         # Yalnız sürücü hatası QueryError'a dönüşür; tüketici
                         # (CSV yazımı) hataları olduğu gibi yukarı çıkar.
-                        _raise_query_error(
-                            query,
-                            e,
-                            section=section,
-                            level=logging.ERROR if section == "FULLDATA" else logging.WARNING,
-                        )
+                        _raise_query_error(query, e, section=section)
                     if not batch:
                         break
                     yield batch
@@ -134,34 +143,8 @@ class BaseService:
         rows: list[list[Any]],
         metadata: dict | None = None,
     ):
-        parent = os.path.dirname(filename)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        try:
-            fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-                os.fchmod(f.fileno(), 0o600)
-                writer = csv.writer(f)
-                writer.writerow(header)
-                writer.writerows(rows)
-            if metadata:
-                self._write_metadata(filename, metadata)
-        except BaseException:
-            restrict_file(filename)
-            for stray in (filename, f"{filename}.meta.txt"):
-                with contextlib.suppress(OSError):
-                    os.remove(stray)
-            raise
-        restrict_file(filename)
-        return filename
+        return write_csv(filename, header, rows, metadata=metadata)
 
     @staticmethod
     def _write_metadata(filename: str, metadata: dict):
-        """Metadata'yı CSV'nin yanına `k\tv` satırlarıyla yan dosya olarak yazar."""
-        meta_path = f"{filename}.meta.txt"
-        fd = os.open(meta_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as meta:
-            os.fchmod(meta.fileno(), 0o600)
-            for k, v in metadata.items():
-                meta.write(f"{k}\t{v}\n")
-        restrict_file(meta_path)
+        return write_metadata(filename, metadata)

@@ -11,9 +11,11 @@ from src.services.base import (
     BaseService,
     QueryError,
     _raise_query_error,
+    build_conditions,
     build_parent_criteria,
     build_query_condition,
     like_param,
+    parent_criteria,
 )
 
 
@@ -458,8 +460,8 @@ class TestSaveToCsv(unittest.TestCase):
                 observed["mode"] = stat.S_IMODE(os.stat(path).st_mode)
 
         with (
-            patch.object(BaseService, "_write_metadata", side_effect=OSError("disk dolu")),
-            patch("src.services.base.restrict_file", side_effect=_spy),
+            patch("src.utils.write_metadata", side_effect=OSError("disk dolu")),
+            patch("src.utils.restrict_file", side_effect=_spy),
             self.assertRaises(OSError),
         ):
             BaseService().save_to_csv("meta.csv", ["AD"], [["ALİ"]], metadata={"adet": 1})
@@ -475,6 +477,24 @@ class TestSaveToCsv(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             BaseService().save_to_csv("bozuk.csv", ["AD"], _rows())
         self.assertFalse(os.path.exists("bozuk.csv"))
+
+
+class TestBuildConditions(unittest.TestCase):
+    def test_whitelist_skip_empty_and_like_escape(self):
+        clauses, params = build_conditions(
+            {"AD": "%ali_", "BAD": "x", "SOYAD": ""},
+            allowed={"AD", "SOYAD"},
+            skip_empty=True,
+        )
+        self.assertEqual(clauses, ["AD LIKE %s ESCAPE '\\'"])
+        self.assertEqual(params, ["%ali\\_"])
+
+    def test_parent_criteria_matches_person_wrapper(self):
+        person = SimpleNamespace(ANNETC="11111111111", BABATC="", TC="12345678901")
+        self.assertEqual(
+            parent_criteria(person.ANNETC, person.BABATC, person.TC),
+            build_parent_criteria(person),
+        )
 
 
 if __name__ == "__main__":

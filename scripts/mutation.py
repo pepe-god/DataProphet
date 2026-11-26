@@ -28,6 +28,7 @@ MODULE_TESTS: dict[str, list[str]] = {
     "src/services/base.py": ["tests.test_services", "tests.test_search"],
     "src/services/search.py": ["tests.test_search"],
     "src/services/family.py": ["tests.test_family"],
+    "src/services/gsm.py": ["tests.test_gsm"],
     "src/gui.py": ["tests.test_gui"],
 }
 

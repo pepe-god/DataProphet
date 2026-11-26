@@ -139,6 +139,7 @@ class TestSearchOutput(unittest.TestCase):
         ):
             _, _, duration = SearchService().search({})
         self.assertEqual(duration, 3.5)
+        self.assertIn("sure\t3.50s", Path(f"{out}.meta.txt").read_text(encoding="utf-8"))
 
     def test_writer_failure_removes_partial_file(self):
         class _ExplodingRow(dict):
@@ -271,8 +272,7 @@ class TestSearchHardening(unittest.TestCase):
             with (
                 patch("src.services.search.unique_path", return_value=out),
                 patch("src.services.base.BaseService.iter_query", return_value=iter([[]])),
-                patch("src.services.search.restrict_file"),
-                patch("src.services.base.restrict_file"),
+                patch("src.utils.restrict_file"),
             ):
                 SearchService().search({})
             self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)

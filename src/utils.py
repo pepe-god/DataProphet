@@ -1,6 +1,8 @@
 import contextlib
+import csv
 import os
 import re
+from collections.abc import Callable, Container, Iterable, Sequence
 from pathlib import Path
 
 _ADDRESS_PATTERN = re.compile(r"\s+(\S+\s+){2}\S+$")
@@ -74,3 +76,81 @@ def unique_path(path: Path) -> Path:
         if _reserve(candidate):
             return candidate
     raise RuntimeError(f"Boş dosya adı bulunamadı: {path}")
+
+
+INT_PARAMS = ("port", "connect_timeout", "read_timeout")
+
+
+def coerce_ints(values: dict, section: str, error: type[Exception]) -> dict:
+    """Belirtilen sayısal alanları int'e çevirir; hata sınıfını çağıran seçer."""
+    result: dict = {}
+    for key, value in values.items():
+        if key in INT_PARAMS:
+            try:
+                value = int(value)
+            except (TypeError, ValueError) as exc:
+                raise error(f"'{section}' bölümünde {key} sayı değil: {value!r}") from exc
+        result[key] = value
+    return result
+
+
+def in_clause(values: Sequence[object]) -> tuple[str, tuple]:
+    """`IN (%s, %s, …)` için yer tutucu ve parametreleri üretir."""
+    return ",".join(["%s"] * len(values)), tuple(values)
+
+
+def mask_value(field: str, value: str) -> str:
+    """Kriter değerini log/meta için güvenli hale getirir."""
+    return mask_tc(value) if field == "TC" else "***"
+
+
+def format_criteria(conditions: dict[str, str], *, allowed: Container[str] | None = None) -> str:
+    """Kriterleri maskelenmiş olarak `alan=değer, …` biçiminde birleştirir."""
+    items = (
+        conditions.items()
+        if allowed is None
+        else ((key, value) for key, value in conditions.items() if key in allowed)
+    )
+    return ", ".join(f"{key}={mask_value(key, value)}" for key, value in items if value) or "yok"
+
+
+def write_metadata(filename: str | Path, metadata: dict) -> None:
+    """Metadata'yı CSV'nin yanına `k\\tv` satırlarıyla yazar."""
+    meta_path = Path(f"{filename}.meta.txt")
+    fd = os.open(meta_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as meta:
+        os.fchmod(meta.fileno(), 0o600)
+        for key, value in metadata.items():
+            meta.write(f"{key}\t{value}\n")
+    restrict_file(meta_path)
+
+
+def write_csv(
+    filename: str | Path,
+    header: list[str],
+    rows: Iterable[Sequence[object]],
+    *,
+    metadata: dict | None = None,
+    metadata_factory: Callable[[], dict] | None = None,
+) -> str:
+    """CSV'yi 0600 açıp akıtarak yazar; hatada CSV ve metadata'yı siler."""
+    path = Path(filename)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            writer = csv.writer(handle)
+            writer.writerow(header)
+            writer.writerows(rows)
+        values = metadata_factory() if metadata_factory is not None else metadata
+        if values:
+            write_metadata(path, values)
+    except BaseException:
+        restrict_file(path)
+        for stray in (path, Path(f"{path}.meta.txt")):
+            with contextlib.suppress(OSError):
+                stray.unlink()
+        raise
+    restrict_file(path)
+    return str(path)

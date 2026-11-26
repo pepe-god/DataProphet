@@ -1,5 +1,5 @@
 from collections.abc import Awaitable, Callable
-from typing import Protocol
+from typing import Literal, Protocol
 
 from nicegui import app, run, ui
 from nicegui.elements.button import Button
@@ -17,6 +17,7 @@ STATUS_READY = "Hazır"
 DEFAULT_RESULT_LIMIT = 500_000
 
 IoRunner = Callable[..., Awaitable]
+NotifyLevel = Literal["positive", "negative", "warning", "info", "ongoing"]
 
 
 class Dialogs(Protocol):
@@ -43,36 +44,104 @@ class BrowserDialogs:
         dialog.delete()
         return bool(result)
 
-    def info(self, title: str, message: str) -> None:
+    def _notify(self, title: str, message: str, level: NotifyLevel) -> None:
         ui.notify(
             f"{title}\n{message}",
-            type="positive",
+            type=level,
             position="center",
             multi_line=True,
             close_button=True,
         )
+
+    def info(self, title: str, message: str) -> None:
+        self._notify(title, message, "positive")
 
     def warn(self, title: str, message: str) -> None:
-        ui.notify(
-            f"{title}\n{message}",
-            type="warning",
-            position="center",
-            multi_line=True,
-            close_button=True,
-        )
+        self._notify(title, message, "warning")
 
     def error(self, title: str, message: str) -> None:
-        ui.notify(
-            f"{title}\n{message}",
-            type="negative",
-            position="center",
-            multi_line=True,
-            close_button=True,
+        self._notify(title, message, "negative")
+
+
+class BaseApp:
+    """İki NiceGUI uygulamasının ortak durum ve yaşam döngüsü."""
+
+    STATUS = STATUS_READY
+    TITLE = ""
+    PORT = 8080
+
+    def __init__(self, *, io_runner: IoRunner | None = None, dialogs: Dialogs | None = None):
+        self._io_runner = io_runner or run.io_bound
+        self._dialogs: Dialogs = dialogs or BrowserDialogs()
+        self._busy = False
+        self._active_jobs = 0
+        self._closed = False
+
+        self.search_entries: dict[str, Input] = {}
+        self.family_entry: Input | None = None
+        self.search_button: Button | None = None
+        self.family_button: Button | None = None
+        self.status_label: Label | None = None
+
+    @property
+    def _buttons(self) -> tuple[Button | None, Button | None]:
+        return self.search_button, self.family_button
+
+    def _set_status(self, text: str) -> None:
+        if self.status_label is not None:
+            self.status_label.set_text(text)
+
+    def _set_busy(self) -> None:
+        """İş sürerken butonları kilitler."""
+        self._busy = True
+        for button in self._buttons:
+            if button is not None:
+                button.disable()
+
+    def _set_idle(self) -> None:
+        """Son iş bitince durum çubuğunu ve butonları eski haline getirir."""
+        self._busy = False
+        self._set_status(self.STATUS)
+        for button in self._buttons:
+            if button is not None:
+                button.enable()
+
+    def _notify(self, level: str, title: str, message: str) -> None:
+        if not self._closed:
+            getattr(self._dialogs, level)(title, message)
+
+    def _finish_job(self) -> bool:
+        """Aktif iş sayısını azaltır; son iş bittiyse True döner."""
+        self._active_jobs = max(0, getattr(self, "_active_jobs", 0) - 1)
+        return self._active_jobs == 0
+
+    def destroy(self) -> None:
+        self._closed = True
+
+    def build(self) -> None:
+        raise NotImplementedError
+
+    def _new_client_app(self) -> BaseApp:
+        raise NotImplementedError
+
+    def run(self, *, host: str = "127.0.0.1", port: int | None = None, show: bool = True) -> None:
+        app.on_shutdown(self.destroy)
+        ui.run(
+            root=lambda: self._new_client_app().build(),
+            host=host,
+            port=port if port is not None else self.PORT,
+            reload=False,
+            show=show,
+            title=self.TITLE,
+            language="tr",
         )
 
 
-class DataProphetApp:
+class DataProphetApp(BaseApp):
     """NiceGUI arayüzü ve arka plan işlerinin kontrol birimi."""
+
+    TITLE = "DataProphet v2.0 - Crystal"
+    PORT = 8080
 
     def __init__(
         self,
@@ -82,21 +151,10 @@ class DataProphetApp:
         io_runner: IoRunner | None = None,
         dialogs: Dialogs | None = None,
     ):
+        super().__init__(io_runner=io_runner, dialogs=dialogs)
         self.search_service = search_service or SearchService()
         self.family_service_factory = family_service_factory or FamilyService
-        self._io_runner = io_runner or run.io_bound
-        self._dialogs: Dialogs = dialogs or BrowserDialogs()
-        self._busy = False
         self._confirming = False
-        self._active_jobs = 0
-        self._closed = False
-
-        self.search_entries: dict[str, Input] = {}
-        self.limit_entry: Input | None = None
-        self.family_entry: Input | None = None
-        self.search_button: Button | None = None
-        self.family_button: Button | None = None
-        self.status_label: Label | None = None
 
     def build(self) -> None:
         """NiceGUI istemcisi için sayfayı kurar."""
@@ -134,36 +192,6 @@ class DataProphetApp:
             self.family_button = ui.button(
                 "SOY AĞACINI ÇIKAR", on_click=self._on_family_click, icon="account_tree"
             )
-
-    def _set_status(self, text: str) -> None:
-        if self.status_label is not None:
-            self.status_label.set_text(text)
-
-    def _set_busy(self) -> None:
-        """İş sürerken butonları kilitler."""
-        self._busy = True
-        if self.search_button is not None:
-            self.search_button.disable()
-        if self.family_button is not None:
-            self.family_button.disable()
-
-    def _set_idle(self) -> None:
-        """Son iş bitince durum çubuğunu ve butonları eski haline getirir."""
-        self._busy = False
-        self._set_status(STATUS_READY)
-        if self.search_button is not None:
-            self.search_button.enable()
-        if self.family_button is not None:
-            self.family_button.enable()
-
-    def _notify(self, level: str, title: str, message: str) -> None:
-        if not self._closed:
-            getattr(self._dialogs, level)(title, message)
-
-    def _finish_job(self) -> bool:
-        """Aktif iş sayısını azaltır; son iş bittiyse True döner."""
-        self._active_jobs = max(0, getattr(self, "_active_jobs", 0) - 1)
-        return self._active_jobs == 0
 
     def _requested_limit(self) -> int | None:
         """Alan yoksa veya sınırsız seçildiyse None döner."""
@@ -252,7 +280,7 @@ class DataProphetApp:
                 self._set_idle()
 
     def destroy(self) -> None:
-        self._closed = True
+        super().destroy()
         DatabaseProvider.closeall()
 
     def _new_client_app(self) -> DataProphetApp:
@@ -262,16 +290,4 @@ class DataProphetApp:
             family_service_factory=self.family_service_factory,
             io_runner=self._io_runner,
             dialogs=self._dialogs,
-        )
-
-    def run(self, *, host: str = "127.0.0.1", port: int = 8080, show: bool = True) -> None:
-        app.on_shutdown(self.destroy)
-        ui.run(
-            root=lambda: self._new_client_app().build(),
-            host=host,
-            port=port,
-            reload=False,
-            show=show,
-            title="DataProphet v2.0 - Crystal",
-            language="tr",
         )

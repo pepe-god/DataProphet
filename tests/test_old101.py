@@ -18,6 +18,8 @@ from src.old101.service import (
     read_config,
 )
 from src.old101.ui import STATUS_READY, Old101App
+from src.services.gsm import GsmStore
+from src.utils import write_csv
 
 VALID_TC = "10000000001"
 CONFIG_TEXT = """[DATABASE]
@@ -257,12 +259,15 @@ class ServiceTestCase(unittest.TestCase):
         with cast(Any, self.service._cursors()) as (cursor, gsm_cursor):
             self.assertIsNone(self.service._parent(cursor, {"ANNETC": "123"}, "ANNETC"))
             self.assertEqual(self.service._parent_tc({"ANNETC": None}, "ANNETC"), "")
-            self.assertEqual(self.service._gsm(gsm_cursor, VALID_TC, {}), "555")
-            cache = {VALID_TC: "cached"}
+            gsm = GsmStore(lambda query, params: self.service._rows(gsm_cursor, query, params))
+            self.assertEqual(self.service._gsm(VALID_TC, gsm), "555")
             before = len(gsm_cursor.executed)
-            self.assertEqual(self.service._gsm(gsm_cursor, VALID_TC, cache), "cached")
+            self.assertEqual(self.service._gsm(VALID_TC, gsm), "555")
             self.assertEqual(len(gsm_cursor.executed), before)
-            self.assertEqual(self.service._gsm(gsm_cursor, "99999999999", {}), "Yok")
+            empty_tc = "99999999999"
+            before_empty = len(gsm_cursor.executed)
+            self.assertEqual(self.service._gsm(empty_tc, gsm), "Yok")
+            self.assertGreater(len(gsm_cursor.executed), before_empty)
             self.assertEqual(len(self.service._children(cursor, VALID_TC)), 1)
             self.assertEqual(len(self.service._siblings(cursor, self.db.people[VALID_TC])), 1)
 
@@ -276,8 +281,8 @@ class ServiceTestCase(unittest.TestCase):
     def test_write_failure_removes_partial_file(self):
         path = self.root / "partial.csv"
         path.write_text("x", encoding="utf-8")
-        with patch("builtins.open", side_effect=OSError("disk")), self.assertRaises(OSError):
-            self.service._write(path, ["h"], [["v"]])
+        with patch("src.utils.os.open", side_effect=OSError("disk")), self.assertRaises(OSError):
+            write_csv(path, ["h"], [["v"]])
         self.assertFalse(path.exists())
 
     def test_family_tree_writes_full_relations(self):
@@ -516,8 +521,8 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_run_wires_shutdown_and_factory(self):
         app = self.make_app()
         with (
-            patch("src.old101.ui.app.on_shutdown") as on_shutdown,
-            patch("src.old101.ui.ui.run") as ui_run,
+            patch("src.gui.app.on_shutdown") as on_shutdown,
+            patch("src.gui.ui.run") as ui_run,
         ):
             app.run(port=9090, show=False)
         on_shutdown.assert_called_once_with(app.destroy)

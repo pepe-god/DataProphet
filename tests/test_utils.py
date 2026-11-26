@@ -8,12 +8,16 @@ from unittest import mock
 from src.utils import (
     clean_address,
     clean_value,
+    coerce_ints,
     csv_cell,
+    format_criteria,
+    in_clause,
     is_valid_tc,
     mask_tc,
     restrict_file,
     safe_filename,
     unique_path,
+    write_csv,
 )
 
 
@@ -256,6 +260,67 @@ class TestUniquePath(unittest.TestCase):
         for thread in threads:
             thread.join()
         self.assertEqual(len(set(names)), 8, names)
+
+
+class TestSharedHelpers(unittest.TestCase):
+    def test_coerce_ints_converts_only_configured_keys(self):
+        self.assertEqual(
+            coerce_ints({"port": "3307", "user": "x"}, "D", ValueError),
+            {"port": 3307, "user": "x"},
+        )
+
+    def test_coerce_ints_reports_section_and_key(self):
+        with self.assertRaisesRegex(ValueError, "'D' bölümünde port sayı değil"):
+            coerce_ints({"port": "abc"}, "D", ValueError)
+
+    def test_in_clause_placeholders_and_params(self):
+        self.assertEqual(in_clause(["1", "2"]), ("%s,%s", ("1", "2")))
+
+    def test_format_criteria_masks_and_filters(self):
+        self.assertEqual(
+            format_criteria({"TC": "12345678901", "AD": "Ali", "BAD": "x"}, allowed={"TC", "AD"}),
+            "TC=123*****01, AD=***",
+        )
+
+    def test_format_criteria_empty_is_yok(self):
+        self.assertEqual(format_criteria({}), "yok")
+
+
+class TestWriteCsv(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = Path(self._tmp.name) / "alt" / "x.csv"
+
+    def test_rows_metadata_and_permissions(self):
+        result = write_csv(self.path, ["h"], [["a"], ["b"]], metadata={"k": "v"})
+        self.assertEqual(result, str(self.path))
+        self.assertEqual(self.path.read_text(encoding="utf-8").splitlines(), ["h", "a", "b"])
+        meta = Path(str(self.path) + ".meta.txt")
+        self.assertEqual(meta.read_text(encoding="utf-8"), "k\tv\n")
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+
+    def test_metadata_factory_sees_all_rows(self):
+        count = 0
+
+        def rows():
+            nonlocal count
+            for value in ("a", "b", "c"):
+                count += 1
+                yield [value]
+
+        write_csv(self.path, ["h"], rows(), metadata_factory=lambda: {"adet": count})
+        self.assertIn("adet\t3", Path(str(self.path) + ".meta.txt").read_text(encoding="utf-8"))
+
+    def test_partial_file_and_metadata_are_removed_on_error(self):
+        def rows():
+            yield ["a"]
+            raise RuntimeError("disk doldu")
+
+        with self.assertRaises(RuntimeError):
+            write_csv(self.path, ["h"], rows(), metadata={"k": "v"})
+        self.assertFalse(self.path.exists())
+        self.assertFalse(Path(str(self.path) + ".meta.txt").exists())
 
 
 if __name__ == "__main__":

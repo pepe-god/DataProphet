@@ -2,13 +2,19 @@ import logging
 
 from ..models import DB_FIELDS_LIST, FAMILY_CSV_HEADER, Person
 from ..paths import INDEX_DIR, ensure_index_dir
-from ..utils import clean_address, is_valid_tc, mask_tc, safe_filename, unique_path
+from ..utils import clean_address, in_clause, is_valid_tc, mask_tc, safe_filename, unique_path
 from .base import WHERE_PARENTS, BaseService, build_parent_criteria
+from .gsm import GsmStore
+
+PERSON_SELECT = f"SELECT {', '.join(DB_FIELDS_LIST)} FROM `109m`"
 
 
 class FamilyService(BaseService):
     def __init__(self):
         self._person_cache: dict[str, Person] = {}
+        self._gsm_store = GsmStore(
+            lambda query, params: self.execute_query("GSMDATA", query, params)
+        )
 
     def get_full_person(self, tc: str) -> Person | None:
         if not is_valid_tc(tc):
@@ -20,7 +26,7 @@ class FamilyService(BaseService):
         with self._get_connection("FULLDATA") as conn:
             res = self.execute_query_with_conn(
                 conn,
-                f"SELECT {', '.join(DB_FIELDS_LIST)} FROM `109m` WHERE TC = %s",
+                f"{PERSON_SELECT} WHERE TC = %s",
                 (tc,),
             )
             if not res:
@@ -39,8 +45,7 @@ class FamilyService(BaseService):
 
     def _fetch_gsm_numbers(self, tc: str) -> list[str]:
         try:
-            res = self.execute_query("GSMDATA", "SELECT GSM FROM `140gsm` WHERE TC = %s", (tc,))
-            return [str(row["GSM"]) for row in res if row["GSM"]]
+            return self._gsm_store.for_tc(tc)
         except Exception as e:
             logging.warning(f"GSM verisi alınamadı ({mask_tc(tc)}): {e}")
             return []
@@ -48,13 +53,15 @@ class FamilyService(BaseService):
     def get_relatives(self, criteria: str, params: tuple) -> list[Person]:
         res = self.execute_query(
             "FULLDATA",
-            f"SELECT {', '.join(DB_FIELDS_LIST)} FROM `109m` WHERE {criteria}",
+            f"{PERSON_SELECT} WHERE {criteria}",
             params,
         )
+        return self._materialize(res)
 
-        uncached_tcs = [str(r["TC"]) for r in res if str(r["TC"]) not in self._person_cache]
+    def _materialize(self, rows: list[dict]) -> list[Person]:
+        uncached_tcs = [str(r["TC"]) for r in rows if str(r["TC"]) not in self._person_cache]
         addr_map, gsm_map = self._batch_fetch_details(uncached_tcs)
-        return [self._resolve_person(r, addr_map, gsm_map) for r in res]
+        return [self._resolve_person(r, addr_map, gsm_map) for r in rows]
 
     def _log_gsm_info(self, person: Person):
         if person.GSM:
@@ -72,11 +79,11 @@ class FamilyService(BaseService):
 
         all_tcs = [tc for tc, _ in parent_tcs]
 
-        ph = ",".join(["%s"] * len(all_tcs))
+        ph, ph_params = in_clause(all_tcs)
         parent_data = self.execute_query(
             "FULLDATA",
             f"SELECT TC, ANNETC, BABATC FROM `109m` WHERE TC IN ({ph})",
-            tuple(all_tcs),
+            ph_params,
         )
         parent_map: dict[str, dict] = {str(r["TC"]): r for r in parent_data}
         for r in parent_data:
@@ -84,19 +91,15 @@ class FamilyService(BaseService):
                 if is_valid_tc(gt_tc):
                     all_tcs.append(gt_tc)
 
-        ph2 = ",".join(["%s"] * len(all_tcs))
+        ph2, ph2_params = in_clause(all_tcs)
         res = self.execute_query(
             "FULLDATA",
-            f"SELECT {', '.join(DB_FIELDS_LIST)} FROM `109m` WHERE TC IN ({ph2})",
-            tuple(all_tcs),
+            f"{PERSON_SELECT} WHERE TC IN ({ph2})",
+            ph2_params,
         )
 
-        uncached = [str(r["TC"]) for r in res if str(r["TC"]) not in self._person_cache]
-        addr_map, gsm_map = self._batch_fetch_details(uncached)
-
         person_map: dict[str, Person] = {}
-        for r in res:
-            p = self._resolve_person(r, addr_map, gsm_map)
+        for p in self._materialize(res):
             person_map[p.TC] = p
 
         entries: list[tuple[str, Person]] = []
@@ -158,20 +161,16 @@ class FamilyService(BaseService):
     def _get_children_by_parents(self, parent_tcs: list) -> dict[str, list[Person]]:
         if not parent_tcs:
             return {}
-        placeholders = ",".join(["%s"] * len(parent_tcs))
+        placeholders, params = in_clause(parent_tcs)
         res = self.execute_query(
             "FULLDATA",
-            f"SELECT {', '.join(DB_FIELDS_LIST)} FROM `109m` WHERE "
-            f"ANNETC IN ({placeholders}) OR BABATC IN ({placeholders})",
-            tuple(parent_tcs) * 2,
+            f"{PERSON_SELECT} WHERE ANNETC IN ({placeholders}) OR BABATC IN ({placeholders})",
+            params * 2,
         )
-        uncached_tcs = [str(r["TC"]) for r in res if str(r["TC"]) not in self._person_cache]
-        addr_map, gsm_map = self._batch_fetch_details(uncached_tcs)
 
         grouped: dict[str, list[Person]] = {}
         parent_set = set(parent_tcs)
-        for r in res:
-            p = self._resolve_person(r, addr_map, gsm_map)
+        for p in self._materialize(res):
             parent_tc = p.ANNETC if p.ANNETC in parent_set else p.BABATC
             grouped.setdefault(parent_tc, []).append(p)
         return grouped
@@ -181,24 +180,17 @@ class FamilyService(BaseService):
         gsm_map: dict[str, list[str]] = {}
         if not tcs:
             return addr_map, gsm_map
-        ph = ",".join(["%s"] * len(tcs))
+        placeholders, params = in_clause(tcs)
         addr_res = self.execute_query(
             "ADRESSDATA",
-            f"SELECT TC, GUNCELADRES FROM adresv2 WHERE TC IN ({ph})",
-            tuple(tcs),
+            f"SELECT TC, GUNCELADRES FROM adresv2 WHERE TC IN ({placeholders})",
+            params,
         )
         addr_map = {str(r["TC"]): r["GUNCELADRES"] for r in addr_res}
         try:
-            gsm_res = self.execute_query(
-                "GSMDATA", f"SELECT TC, GSM FROM `140gsm` WHERE TC IN ({ph})", tuple(tcs)
-            )
+            gsm_map = self._gsm_store.for_tcs(tcs)
         except Exception:
             logging.warning("GSMDATA sorgusu başarısız; GSM numaraları atlandı")
-            gsm_res = []
-        for r in gsm_res:
-            tc = str(r["TC"])
-            if r["GSM"]:
-                gsm_map.setdefault(tc, []).append(str(r["GSM"]))
         return addr_map, gsm_map
 
     def _resolve_person(self, row: dict, addr_map: dict, gsm_map: dict) -> Person:

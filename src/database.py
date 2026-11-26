@@ -8,9 +8,9 @@ from typing import ClassVar
 import mysql.connector.pooling
 
 from .paths import CONFIG_PATH
+from .utils import INT_PARAMS as INT_PARAMS
+from .utils import coerce_ints
 
-# Config'ten int'e çevrilerek havuza aktarılacak alanlar
-INT_PARAMS = ("port", "connect_timeout", "read_timeout")
 # Havuz kurulumuna ait anahtarlar config dosyasından havuza geçmez
 POOL_OWNED_KEYS = frozenset({"pool_name", "pool_size", "pool_reset_session"})
 
@@ -39,18 +39,8 @@ def _load_config(path: str) -> configparser.ConfigParser:
 
 def _db_params(config, section: str) -> dict:
     """Bölümü havuz parametrelerine çevirir; sayısal alanları doğrular."""
-    params: dict = {}
-    for key, value in config[section].items():
-        if key in POOL_OWNED_KEYS:
-            continue
-        if key in INT_PARAMS:
-            try:
-                params[key] = int(value)
-            except (TypeError, ValueError) as exc:
-                raise ConfigError(f"'{section}' bölümünde {key} sayı değil: {value!r}") from exc
-        else:
-            params[key] = value
-    return params
+    values = {key: value for key, value in config[section].items() if key not in POOL_OWNED_KEYS}
+    return coerce_ints(values, section, ConfigError)
 
 
 def _close_pool(pool: object) -> None:

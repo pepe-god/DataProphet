@@ -345,3 +345,49 @@ D1 → port
 - [x] Belgeler: `README.md` 101m/loopback/port bilgisi; `todo.md` D1 kararı port olarak güncellendi.
 - kanıt: `uv run ruff format --check .` 29 dosya temiz; `uv run ruff check .` All checks passed; `uv run ty check src` All checks passed; `uv run python -m coverage run -m unittest discover -s tests -t .` 279 test OK (2 canlı DB atlandı); `coverage report --fail-under=90` TOPLAM %99 (1006 stmt, 270 dal); `uv run python scripts/mutation.py --threshold 85` TOPLAM %92.4 (571/618), `exit=0`.
 - kanıt (tarayıcı): `http://127.0.0.1:8080` ve `http://127.0.0.1:8081` açıldı; her iki uygulamada geçersiz TC uyarısı görünür, sekmeler ve kontroller render edildi.
+
+## #57–#66 — DRY refactoring turu (2026-11-26 araştırması)
+
+- [x] #57 CSV yazımı tek kaynak: `src/utils.py` içinde `write_csv` / `write_metadata`; dosya `os.open(..., 0o600)` ile açılsın, hata halinde CSV + `.meta.txt` silinsin; `BaseService.save_to_csv`, `SearchService.search`, `Old101Service._write` ve `Old101Service.search` aynı yolu kullansın
+  - kabul: `uv run python -c "import tempfile,pathlib; from src.utils import write_csv; p=pathlib.Path(tempfile.mkdtemp())/'a.csv'; write_csv(p,['h'],[['x']],metadata={'k':'v'}); assert (p.stat().st_mode & 0o077)==0 and pathlib.Path(str(p)+'.meta.txt').read_text()=='k\tv\n'"`
+  - bağımlı: yok
+  - kanıt: kabul exit=0; 0600 + yan dosya + hata temizliği tek yerde; `tests/test_utils.py::TestWriteCsv`
+- [x] #58 GUI state machine'i tek sınıf: `src/gui.py` içinde `BaseApp` (durum, buton kilitleri, `_notify`, `_finish_job`, `destroy`, `run`, `_new_client_app`); `DataProphetApp` ve `Old101App` türetsin; 101 tarafı da `_active_jobs` kazansın
+  - kabul: `uv run python -c "from src.gui import BaseApp, DataProphetApp; from src.old101.ui import Old101App; assert issubclass(DataProphetApp, BaseApp) and issubclass(Old101App, BaseApp) and hasattr(Old101App, '_finish_job')"`
+  - bağımlı: yok
+  - kanıt: kabul exit=0; `src/old101/ui.py` 73 satır Küçüldü, `tc_entry` takma adı korundu; `tests/test_old101.py` / `tests/test_gui.py` geçti
+- [x] #59 Config int dönüşümü tek kaynak: `INT_PARAMS` ve `coerce_ints` `src/utils.py`'de; `database._db_params` ve `old101.read_config.params` aynı fonksiyonu kullansın, hata sınıfı çağıran belirlesin
+  - kabul: `uv run python -c "from src.utils import coerce_ints; from src.database import INT_PARAMS as A; from src.old101.service import INT_PARAMS as B; assert A==B==('port','connect_timeout','read_timeout'); assert coerce_ints({'port':'3307'},'D',ValueError)=={'port':3307}"`
+  - bağımlı: yok
+  - kanıt: kabul exit=0; iki config yolu da `coerce_ints` kullanıyor, hata sınıfı (`ConfigError` / `Old101Error`) çağrıda
+- [x] #60 Arama koşulu üretimi tek kaynak: `src/services/base.py` içinde `build_conditions`; `SearchService._build_conditions` ve `Old101Service.search` aynı fonksiyonu kullansın (LIKE kaçışı + whitelist korunsun)
+  - kabul: `uv run python -c "from src.services.base import build_conditions; c,p=build_conditions({'AD':'%ali_'}); assert 'ESCAPE' in c[0] and p==['%ali'+chr(92)+'_'], (c,p)"`
+  - bağımlı: yok
+  - kanıt: kabul exit=0; whitelist + LIKE kaçışı korundu; `tests/test_services.py::TestBuildConditions`
+- [x] #61 Ebeveyn koşulu tek kaynak: `parent_criteria(anne_tc, baba_tc, self_tc)` yeni ortak fonksiyon; `build_parent_criteria(person)` sarmalayıcı kalsın; `Old101Service._siblings` / `_children` aynı mantığı kullansın
+  - kabul: `uv run python -c "from src.services.base import build_parent_criteria, parent_criteria; p=type('P',(),{'ANNETC':'11111111111','BABATC':'','TC':'12345678901'})(); assert parent_criteria(p.ANNETC,p.BABATC,p.TC)==build_parent_criteria(p)"`
+  - bağımlı: yok
+  - kanıt: kabul exit=0; sarmalayıcı uyumluluğu `tests/test_services.py::TestBuildConditions` ile
+- [x] #62 Kişi satırı seçimi + cache doldurma tek kaynak: `family.PERSON_SELECT`, `utils.in_clause`, `FamilyService._materialize`; `get_relatives` / `_fetch_ancestors` / `_get_children_by_parents` aynı yolu kullansın
+  - kabul: `uv run python -c "from src.services.family import PERSON_SELECT; from src.utils import in_clause; assert '109m' in PERSON_SELECT and in_clause(['1','2'])==('%s,%s',('1','2'))"`
+  - bağımlı: yok
+  - kanıt: kabul exit=0; `tests/test_family.py` satır sayıları (13 / 26) korundu
+- [x] #63 Sorgu hata düzeyi tek yerde: `_raise_query_error` `section == 'FULLDATA'` ise `logging.ERROR`, aksi halde `logging.WARNING` seçsin; üç çağrıdaki ternary kalkar
+  - kabul: `uv run python -c "from unittest import mock; from src.services.base import _raise_query_error; m=mock.patch('src.services.base.logging.log').start(); exec('try:\n _raise_query_error(\"S\",RuntimeError(\"x\"),section=\"FULLDATA\")\nexcept Exception:\n pass'); assert m.call_args.args[0]==40, m.call_args"`
+  - bağımlı: yok
+  - kanıt: kabul exit=0; `tests/test_services.py` log düzeyi vakaları geçti
+- [x] #64 `BrowserDialogs` bildirimleri tek özel yardımcıya indir: üç kopya `ui.notify(...)` yerine `_notify(title, message, type)`; dış davranış (type/position/multi_line/close_button) aynı
+  - kabul: `uv run python -c "from unittest import mock; from src.gui import BrowserDialogs; d=BrowserDialogs(); m=mock.patch('src.gui.ui.notify').start(); d.info('T','M'); d.warn('T','M'); d.error('T','M'); assert [c.kwargs['type'] for c in m.call_args_list]==['positive','warning','negative']"`
+  - bağımlı: yok
+  - kanıt: kabul exit=0; bildirim tipi/pos/multi_line/close_button korundu
+- [x] #65 Kriter maskeleme tek kaynak: `utils.format_criteria`; arama DEBUG log'u ve `.meta.txt` aynı biçimi kullansın (TC maskeli, diğer alan `***`)
+  - kabul: `uv run python -c "from src.utils import format_criteria; assert format_criteria({'TC':'12345678901','AD':'Ali'})=='TC=123*****01, AD=***'"`
+  - bağımlı: yok
+  - kanıt: kabul exit=0; `mask_value` hem DEBUG log hem metadata için kullanılıyor
+- [x] #66 GSM çekimi tek kaynak: `src/services/gsm.py` içinde `GsmStore` (tekil + toplu sorgu, cache); `FamilyService` ve `Old101Service` aynı store'u kullansın, 101 tarafının `'Yok'` dönüşümü sunum katmanında kalsın
+  - kabul: `uv run python -c "from src.services.gsm import GsmStore; s=GsmStore(lambda q,p: [{'TC':'12345678901','GSM':'555'},{'TC':'12345678901','GSM':''}]); assert s.for_tc('12345678901')==['555'] and s.for_tcs(['12345678901'])=={'12345678901':['555']}"`
+  - bağımlı: yok
+  - kanıt: kabul exit=0; `tests/test_gsm.py` 3 vaka; cache hem `FamilyService` hem `Old101Service` içinde
+
+- kanıt (check'ler): `uv run ruff check .` All checks passed; `uv run ruff format --check .` 31 dosya temiz; `uv run ty check src` All checks passed; `uv run python -m unittest discover -s tests -t .` 292 test OK (2 canlı DB atlandı); `coverage report --fail-under=90` TOPLAM %99 (1009 stmt, 266 dal); `uv run python scripts/mutation.py` TOPLAM %92.9 (573/617), `eşik: 85.0% — GEÇTİ`.
+  - kanıt (review): `DryRefactorReview` üç bulgu + iki stil notu düzeltildi: `family.py` mutasyon eşlemesi geri eklendi; `.meta.txt` `sure` ve dönen `duration` tek ölçümden geliyor (`TestSearchOutput.test_duration_is_end_minus_start` meta değerini de doğruluyor); 101 boş-GSM testi imzasız store yerine cursor destekli `GsmStore` kullanıyor; `limit_entry.classes("w-48")` korundu; gereksiz `if str(path.parent)` kaldırıldı.
