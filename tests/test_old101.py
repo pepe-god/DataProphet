@@ -2,6 +2,547 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any, cast
+from unittest.mock import Mock, patch
+
+from nicegui.client import Client
+from nicegui.page import page
+
+from src.old101 import service as old_service
+from src.old101.service import (
+    CSV_HEADER_TREE,
+    SEARCH_FIELDS,
+    Old101Error,
+    Old101Service,
+    read_config,
+)
+from src.old101.ui import STATUS_READY, Old101App
+
+VALID_TC = "10000000001"
+CONFIG_TEXT = """[DATABASE]
+database = 109m
+
+[OLD101]
+database = 101m
+port = 3307
+connect_timeout = 10
+read_timeout = 600
+
+[GSMDATA]
+database = 140gsm
+port = 3307
+connect_timeout = 10
+"""
+
+
+def person(tc, name, *, mother="", father="", dogum="19800101", adi=None):
+    return {
+        "TC": tc,
+        "ADI": adi or name,
+        "SOYADI": "Yaşar",
+        "DOGUMTARIHI": dogum,
+        "NUFUSIL": "İzmir",
+        "NUFUSILCE": "Konak",
+        "ANNEADI": "A_% Anne",
+        "ANNETC": mother,
+        "BABAADI": "Baba",
+        "BABATC": father,
+        "UYRUK": "T.C.",
+    }
+
+
+class FakeCursor:
+    def __init__(self, db):
+        self.db = db
+        self.query = ""
+        self.params: tuple = ()
+        self.executed: list[tuple[str, tuple]] = []
+        self.closed = False
+        self.fail_on_call = None
+
+    def execute(self, query, params=()):
+        self.query = query
+        self.params = tuple(params)
+        self.executed.append((query, self.params))
+        if self.fail_on_call == len(self.executed):
+            raise RuntimeError("boom")
+
+    def fetchall(self):
+        query, params = self.query, self.params
+        if "GSM FROM" in query:
+            return self.db.gsm.get(str(params[0]), [])
+        if "TC != %s" in query:
+            fields = []
+            if "ANNETC = %s" in query:
+                fields.append("ANNETC")
+            if "BABATC = %s" in query:
+                fields.append("BABATC")
+            values = [str(p) for p in params[:-1]]
+            own = str(params[-1])
+            return [
+                row
+                for row in self.db.people.values()
+                if str(row.get("TC") or "") != own
+                and any(str(row.get(field) or "") in values for field in fields)
+            ]
+        if "LIMIT %s OFFSET %s" in query:
+            limit, offset = params[-2], params[-1]
+            return self.db.search_rows[int(offset) : int(offset) + int(limit)]
+        if "ANNETC = %s OR BABATC = %s" in query:
+            return [
+                row
+                for row in self.db.people.values()
+                if row.get("ANNETC") == params[0] or row.get("BABATC") == params[1]
+            ]
+        if "WHERE TC = %s" in query:
+            row = self.db.people.get(str(params[0]))
+            return [row] if row else []
+        return []
+
+    def close(self):
+        self.closed = True
+
+
+class FakeConnection:
+    def __init__(self, db):
+        self.db = db
+        self.cursors: list[FakeCursor] = []
+        self.closed = False
+
+    def cursor(self, **_kwargs):
+        cursor = FakeCursor(self.db)
+        self.cursors.append(cursor)
+        return cursor
+
+    def close(self):
+        self.closed = True
+
+
+class FakeDB:
+    def __init__(self, *, people=None, gsm=None, search_rows=None):
+        self.people = people or {}
+        self.gsm = gsm or {}
+        self.search_rows = search_rows or []
+        self.connections: list[FakeConnection] = []
+
+    def connect(self, **_params):
+        conn = FakeConnection(self)
+        self.connections.append(conn)
+        return conn
+
+
+class ConfigTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.config_path = self.root / "config.ini"
+
+    def write(self, text):
+        self.config_path.write_text(text, encoding="utf-8")
+
+    def test_prefers_old101_section(self):
+        self.write(CONFIG_TEXT)
+        main, gsm = read_config(self.config_path)
+        self.assertEqual(main["database"], "101m")
+        self.assertEqual(gsm["database"], "140gsm")
+
+    def test_falls_back_to_database_section(self):
+        self.write("[DATABASE]\ndatabase = 109m\n\n[GSMDATA]\ndatabase = 140gsm\n")
+        main, gsm = read_config(self.config_path)
+        self.assertEqual(main["database"], "109m")
+        self.assertEqual(gsm["database"], "140gsm")
+
+    def test_integer_options_are_converted(self):
+        self.write(CONFIG_TEXT)
+        main, gsm = read_config(self.config_path)
+        self.assertEqual(main["port"], 3307)
+        self.assertEqual(main["connect_timeout"], 10)
+        self.assertEqual(main["read_timeout"], 600)
+        self.assertEqual(gsm["port"], 3307)
+        self.assertEqual(gsm["connect_timeout"], 10)
+
+    def test_invalid_integer_option_raises(self):
+        self.write(CONFIG_TEXT.replace("connect_timeout = 10", "connect_timeout = on", 1))
+        with self.assertRaisesRegex(Old101Error, "connect_timeout sayı değil"):
+            read_config(self.config_path)
+
+    def test_missing_file_raises(self):
+        with self.assertRaises(Old101Error):
+            read_config(self.root / "missing.ini")
+
+    def test_missing_gsm_section_raises(self):
+        self.write("[OLD101]\ndatabase = 101m\n")
+        with self.assertRaises(Old101Error):
+            read_config(self.config_path)
+
+    def test_missing_main_section_raises(self):
+        self.write("[GSMDATA]\ndatabase = 140gsm\n")
+        with self.assertRaises(Old101Error):
+            read_config(self.config_path)
+
+
+class ServiceTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.config_path = self.root / "config.ini"
+        self.config_path.write_text(CONFIG_TEXT, encoding="utf-8")
+        self.index_patch = patch.object(old_service, "INDEX_DIR", self.root)
+        self.config_patch = patch.object(old_service, "CONFIG_PATH", self.config_path)
+        self.index_patch.start()
+        self.config_patch.start()
+        self.addCleanup(self.index_patch.stop)
+        self.addCleanup(self.config_patch.stop)
+
+        self.db = FakeDB()
+        self.service = Old101Service(connect=self.db.connect)
+
+    def make_family_db(self):
+        main = person(VALID_TC, "Ali", mother="20000000001", father="30000000001")
+        mother = person("20000000001", "Ayşe", mother="40000000001", father="50000000001")
+        father = person(
+            "30000000001", "Mehmet", mother="17000000001", father="18000000001", adi="Mehmet"
+        )
+        people = {
+            row["TC"]: row
+            for row in [
+                main,
+                mother,
+                father,
+                person("40000000001", "Büyükanne", adi="Büyükanne"),
+                person("50000000001", "Büyükbaba", adi="Büyükbaba"),
+                person("17000000001", "Anneanne", adi="Anneanne"),
+                person("18000000001", "Dede", adi="Dede"),
+                person("60000000001", "Çocuk", mother=VALID_TC, adi="Çocuk"),
+                person("14000000001", "Torun", mother="60000000001", adi="Torun"),
+                person("70000000001", "Kardeş", mother="20000000001", adi="Kardeş"),
+                person("80000000001", "Yeğen", mother="70000000001", adi="Yeğen"),
+                person("13000000001", "Torun Yeğen", mother="80000000001", adi="Torun Yeğen"),
+                person("90000000001", "Dayı", mother="40000000001", adi="Dayı"),
+                person("11000000001", "Kuzen", mother="90000000001", adi="Kuzen"),
+                person("12000000001", "Kuzen Çocuk", mother="11000000001", adi="Kuzen Çocuk"),
+                person("15000000001", "Amca", mother="17000000001", adi="Amca"),
+                person("16000000001", "Amca Kuzen", mother="15000000001", adi="Amca Kuzen"),
+            ]
+        }
+        self.db.people = people
+        self.db.gsm = {
+            VALID_TC: [{"GSM": "555"}, {"GSM": ""}],
+            "20000000001": [{"GSM": "111"}],
+        }
+        return people
+
+    def test_connect_error_is_wrapped(self):
+        broken = Old101Service(connect=Mock(side_effect=RuntimeError("no db")))
+        with self.assertRaisesRegex(Old101Error, "bağlanılamadı"):
+            broken.search({"Adı": "Ali"})
+
+    def test_query_error_is_wrapped_and_resources_close(self):
+        cursor = FakeCursor(self.db)
+        cursor.fail_on_call = 1
+        conn = FakeConnection(self.db)
+        conn.cursor = Mock(return_value=cursor)
+        self.db.connect = Mock(side_effect=[conn, conn])
+        service = Old101Service(connect=self.db.connect)
+        with self.assertRaisesRegex(Old101Error, "Sorgu hatası"):
+            service.family_tree(VALID_TC)
+        self.assertTrue(cursor.closed)
+        self.assertTrue(conn.closed)
+
+    def test_parent_and_gsm_helpers(self):
+        self.make_family_db()
+        with cast(Any, self.service._cursors()) as (cursor, gsm_cursor):
+            self.assertIsNone(self.service._parent(cursor, {"ANNETC": "123"}, "ANNETC"))
+            self.assertEqual(self.service._parent_tc({"ANNETC": None}, "ANNETC"), "")
+            self.assertEqual(self.service._gsm(gsm_cursor, VALID_TC, {}), "555")
+            cache = {VALID_TC: "cached"}
+            before = len(gsm_cursor.executed)
+            self.assertEqual(self.service._gsm(gsm_cursor, VALID_TC, cache), "cached")
+            self.assertEqual(len(gsm_cursor.executed), before)
+            self.assertEqual(self.service._gsm(gsm_cursor, "99999999999", {}), "Yok")
+            self.assertEqual(len(self.service._children(cursor, VALID_TC)), 1)
+            self.assertEqual(len(self.service._siblings(cursor, self.db.people[VALID_TC])), 1)
+
+    def test_cell_sanitizes_formula_and_label_strips(self):
+        self.assertEqual(self.service._cell({"ADI": "=BAD"}, "Kategori", "Yok")[2], "'=BAD")
+        self.assertEqual(
+            self.service._label({"ADI": "Ali", "SOYADI": "Yaşar"}, "'ın Çocuğu"),
+            "Ali Yaşar'ın Çocuğu",
+        )
+
+    def test_write_failure_removes_partial_file(self):
+        path = self.root / "partial.csv"
+        path.write_text("x", encoding="utf-8")
+        with patch("builtins.open", side_effect=OSError("disk")), self.assertRaises(OSError):
+            self.service._write(path, ["h"], [["v"]])
+        self.assertFalse(path.exists())
+
+    def test_family_tree_writes_full_relations(self):
+        self.make_family_db()
+        message, count = self.service.family_tree(VALID_TC)
+        self.assertEqual(count, 17)
+        self.assertIn("Kaydedildi:", message)
+        path = next(self.root.glob("Ali_Yaşar*.csv"))
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        text = path.read_text(encoding="utf-8")
+        headers = text.splitlines()[0].split(",")
+        self.assertEqual(headers, CSV_HEADER_TREE)
+        for expected in (
+            "Ana Kayıt",
+            "Anne",
+            "Baba",
+            "Büyükanne (Anne'nin Anne)",
+            "Büyükbaba (Anne'nin Baba)",
+            "Çocuk",
+            "Kardeşi",
+            "Yeğeni",
+            "Dayı/Teyze",
+            "Amca/Hala",
+            "Kuzen",
+            "Çocuk Yaşar'ın Çocuğu",
+            "555",
+            "111",
+            "Yok",
+        ):
+            self.assertIn(expected, text)
+
+    def test_family_tree_without_relatives_and_bad_parent_tc(self):
+        main = person(VALID_TC, "Ali", mother="123", father="")
+        self.db.people = {VALID_TC: main}
+        message, count = self.service.family_tree(VALID_TC)
+        self.assertEqual(count, 1)
+        self.assertIn("Kaydedildi:", message)
+        path = next(self.root.glob("Ali_Yaşar*.csv"))
+        text = path.read_text(encoding="utf-8")
+        self.assertNotIn("Anne\n", text)
+        self.assertIn("Ana Kayıt", text)
+
+    def test_family_tree_missing_record_and_invalid_tc(self):
+        with self.assertRaisesRegex(ValueError, "Geçersiz TC"):
+            self.service.family_tree("123")
+        self.assertEqual(self.service.family_tree("99999999999"), ("Kayıt bulunamadı.", 0))
+        self.assertEqual(list(self.root.glob("*.csv")), [])
+
+    def test_family_tree_uses_unique_path(self):
+        self.make_family_db()
+        self.service.family_tree(VALID_TC)
+        self.service.family_tree(VALID_TC)
+        self.assertEqual(len(list(self.root.glob("Ali_Yaşar*.csv"))), 2)
+        self.assertTrue((self.root / "Ali_Yaşar_2.csv").exists())
+
+    def test_search_validation(self):
+        with self.assertRaisesRegex(ValueError, "en az bir"):
+            self.service.search({})
+        with self.assertRaisesRegex(ValueError, "Geçersiz TC"):
+            self.service.search({"TC": "123"})
+
+    def test_search_paginates_and_writes_metadata(self):
+        self.db.search_rows = [person(f"2000000000{i}", "Ali", adi="=BAD") for i in range(3)]
+        with patch.object(old_service, "PAGE_SIZE", 2):
+            path, count, duration = self.service.search(
+                {
+                    "Adı": "  Ali  ",
+                    "Doğum Tarihi": "1980",
+                    "Anne Adı": "A_%",
+                    "Soyadı": '=HYPERLINK("x")',
+                }
+            )
+        self.assertEqual(count, 3)
+        self.assertGreaterEqual(duration, 0)
+        self.assertEqual(Path(path).stat().st_mode & 0o777, 0o600)
+        text = Path(path).read_text(encoding="utf-8")
+        self.assertIn("'=BAD", text)
+        self.assertIn("Toplam Kayıt Sayısı,3", text)
+        self.assertEqual(len(text.splitlines()), 7)
+        queries = [q for q, _ in self.db.connections[0].cursors[0].executed]
+        self.assertTrue(any("LEFT(DOGUMTARIHI, 4) = %s" in q for q in queries))
+        self.assertTrue(any("ANNEADI LIKE %s ESCAPE" in q for q in queries))
+        self.assertEqual(len([q for q in queries if "LIMIT %s OFFSET %s" in q]), 3)
+
+    def test_search_removes_partial_file_on_query_error(self):
+        self.db.search_rows = [person(f"2000000000{i}", "Ali") for i in range(4)]
+        conn = FakeConnection(self.db)
+        cursor = FakeCursor(self.db)
+        cursor.fail_on_call = 2
+        conn.cursors.append(cursor)
+        conn.cursor = Mock(return_value=cursor)
+        self.db.connect = Mock(return_value=conn)
+        broken = Old101Service(connect=self.db.connect)
+        with self.assertRaisesRegex(Old101Error, "Sorgu hatası"):
+            broken.search({"Adı": "Ali"})
+        self.assertEqual(list(self.root.glob("search_*.csv")), [])
+        self.assertTrue(conn.closed)
+
+    def test_gsm_connect_failure_closes_main_connection(self):
+        self.make_family_db()
+        conn = FakeConnection(self.db)
+        self.db.connect = Mock(side_effect=[conn, Old101Error("gsm down")])
+        broken = Old101Service(connect=self.db.connect)
+        with self.assertRaisesRegex(Old101Error, "gsm down"):
+            broken.family_tree(VALID_TC)
+        self.assertTrue(conn.closed)
+
+    def test_invalid_parent_tcs_are_not_queried(self):
+        self.db.people = {
+            VALID_TC: person(VALID_TC, "Ali"),
+            "70000000001": person("70000000001", "Orphan"),
+        }
+        cursor = FakeCursor(self.db)
+        self.assertEqual(self.service._children(cursor, "bad"), [])
+        self.assertEqual(self.service._siblings(cursor, self.db.people[VALID_TC]), [])
+        self.assertEqual(cursor.executed, [])
+
+    def test_search_metadata_cell_is_formula_safe(self):
+        self.db.search_rows = [person(f"2000000000{i}", "Ali") for i in range(1)]
+        formula = '=HYPERLINK("x")'
+        path, count, _ = self.service.search({"Adı": "Ali", "Soyadı": formula})
+        self.assertEqual(count, 1)
+        text = Path(path).read_text(encoding="utf-8")
+        self.assertIn("'=HYPERLINK", text)
+        self.assertNotIn("SOYADI==HYPERLINK", text)
+
+
+class FakeDialogs:
+    def __init__(self):
+        self.messages: list[tuple[str, str, str]] = []
+
+    async def confirm(self, title, message):
+        return True
+
+    def info(self, title, message):
+        self.messages.append(("info", title, message))
+
+    def warn(self, title, message):
+        self.messages.append(("warn", title, message))
+
+    def error(self, title, message):
+        self.messages.append(("error", title, message))
+
+
+async def inline_io(callback, *args, **kwargs):
+    return callback(*args, **kwargs)
+
+
+class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
+    def make_app(self, *, service=None):
+        self.dialogs = FakeDialogs()
+        self.service = service or Mock(
+            family_tree=Mock(return_value=("Kaydedildi: /tmp/a.csv", 2)),
+            search=Mock(return_value=("/tmp/o.csv", 3, 1.5)),
+        )
+        app = Old101App(service=self.service, io_runner=inline_io, dialogs=self.dialogs)
+        with Client(page("/")):
+            app.build()
+        return app
+
+    async def test_layout_and_constants(self):
+        self.assertEqual(STATUS_READY, "Hazır")
+        self.assertEqual(len(SEARCH_FIELDS), 11)
+        self.assertIn("TC", SEARCH_FIELDS)
+        app = self.make_app()
+        self.assertEqual(set(app.search_entries), set(SEARCH_FIELDS))
+        self.assertEqual(app.status_label.text, STATUS_READY)
+        self.assertTrue(app.search_button.enabled)
+        self.assertTrue(app.family_button.enabled)
+
+    async def test_empty_search_and_invalid_tc_warn(self):
+        app = self.make_app()
+        await app._on_search_click()
+        await app._on_family_click()
+        self.assertEqual([m[0] for m in self.dialogs.messages], ["warn", "warn"])
+        self.service.search.assert_not_called()
+        self.service.family_tree.assert_not_called()
+        self.assertFalse(app._busy)
+
+    async def test_valid_family_submits_trimmed_tc(self):
+        app = self.make_app()
+        app.tc_entry.value = f" {VALID_TC} "
+        await app._on_family_click()
+        self.service.family_tree.assert_called_once_with(VALID_TC)
+        level, title, message = self.dialogs.messages[-1]
+        self.assertEqual((level, title), ("info", "Başarılı"))
+        self.assertIn("2 kayıt yazıldı.", message)
+        self.assertEqual(app.status_label.text, STATUS_READY)
+        self.assertTrue(app.family_button.enabled)
+
+    async def test_search_submits_filled_criteria_only(self):
+        app = self.make_app()
+        app.search_entries["Adı"].value = "  Ali  "
+        app.search_entries["Soyadı"].value = "   "
+        await app._on_search_click()
+        self.service.search.assert_called_once_with({"Adı": "  Ali  "})
+        self.assertIn("3", self.dialogs.messages[-1][2])
+        self.assertIn("1.50s", self.dialogs.messages[-1][2])
+        self.assertFalse(app._busy)
+
+    async def test_busy_click_is_ignored(self):
+        app = self.make_app()
+        app._busy = True
+        app.tc_entry.value = VALID_TC
+        app.search_entries["Adı"].value = "Ali"
+        await app._on_family_click()
+        await app._on_search_click()
+        self.service.family_tree.assert_not_called()
+        self.service.search.assert_not_called()
+
+    async def test_worker_error_reports_and_releases_busy(self):
+        service = Mock(
+            family_tree=Mock(side_effect=RuntimeError("boom")),
+            search=Mock(side_effect=RuntimeError("search boom")),
+        )
+        app = self.make_app(service=service)
+        app._set_busy()
+        await app._run_family(VALID_TC)
+        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "boom"))
+        self.assertTrue(app.family_button.enabled)
+        self.assertTrue(app.search_button.enabled)
+        self.assertEqual(app.status_label.text, STATUS_READY)
+        app._set_busy()
+        await app._run_search({"Adı": "Ali"})
+        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "search boom"))
+        self.assertTrue(app.family_button.enabled)
+        self.assertTrue(app.search_button.enabled)
+        self.assertEqual(app.status_label.text, STATUS_READY)
+
+    async def test_destroy_suppresses_notifications(self):
+        app = self.make_app()
+        app.destroy()
+        await app._run_family(VALID_TC)
+        self.assertEqual(self.dialogs.messages, [])
+
+    async def test_run_wires_shutdown_and_factory(self):
+        app = self.make_app()
+        with (
+            patch("src.old101.ui.app.on_shutdown") as on_shutdown,
+            patch("src.old101.ui.ui.run") as ui_run,
+        ):
+            app.run(port=9090, show=False)
+        on_shutdown.assert_called_once_with(app.destroy)
+        kwargs = ui_run.call_args.kwargs
+        self.assertTrue(callable(kwargs["root"]))
+        self.assertEqual(
+            (kwargs["host"], kwargs["port"], kwargs["show"], kwargs["reload"]),
+            ("127.0.0.1", 9090, False, False),
+        )
+        created: list[tuple[Mock, dict]] = []
+
+        def factory(**values):
+            client_app = Mock()
+            client_app.build = Mock(return_value=None)
+            created.append((client_app, values))
+            return client_app
+
+        with patch("src.old101.ui.Old101App", side_effect=factory):
+            kwargs["root"]()
+            kwargs["root"]()
+        self.assertEqual(len(created), 2)
+        self.assertIsNot(created[0][0], created[1][0])
+        self.assertIs(created[0][1]["service"], app.service)
+        self.assertIs(created[0][1]["dialogs"], app._dialogs)
+
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -30,10 +571,9 @@ class TestOld101ImportSideEffects(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
-    def test_import_opens_no_tk_root(self):
+    def test_import_does_not_load_tkinter(self):
         proc = self._run(
-            "import tkinter, src.old101; "
-            "raise SystemExit(0 if tkinter._default_root is None else 1)"
+            "import sys, src.old101; raise SystemExit(0 if 'tkinter' not in sys.modules else 1)"
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
 

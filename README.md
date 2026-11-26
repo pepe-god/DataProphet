@@ -1,11 +1,12 @@
 # DataProphet
 
-Kişisel veri yönetim sistemi. MySQL/MariaDB veritabanından kişi, adres/GSM ve aile ağacı bilgilerini sorgular, sonuçları CSV'ye aktarır.
+NiceGUI tabanlı, tarayıcıda çalışan kişisel veri yönetim sistemi. MySQL/MariaDB veritabanından kişi, adres/GSM ve aile ağacı bilgilerini sorgular, sonuçları CSV'ye aktarır.
 
 ## Gereksinimler
 
 - Python 3.15 (uv yönetir; `uv sync`)
-- MariaDB/MySQL erişimi — veritabanları: `109m` (nüfus kayıtları), `140gsm`, `adresv2`
+- Modern tarayıcı — NiceGUI arayüzü yerel HTTP sunucusunda açılır
+- MariaDB/MySQL erişimi — veritabanları: `109m` (nüfus kayıtları), `101m` (101 uygulaması), `140gsm`, `adresv2`
 
 ## Çalıştırma
 
@@ -13,11 +14,13 @@ Kişisel veri yönetim sistemi. MySQL/MariaDB veritabanından kişi, adres/GSM v
 uv sync
 cp src/config.ini.example src/config.ini   # zorunlu: bağlantı bilgilerini doldur
 chmod 600 src/config.ini                  # PII/şifre dosyası yalnız sahibine açık
-uv run data       # ana uygulama (DataProphet)
-uv run old101     # 101 uygulaması (dondurulmuş, yalnızca bakım)
+uv run data       # ana uygulama: http://localhost:8080 (tarayıcı otomatik açılır)
+uv run old101     # 101 uygulaması: http://localhost:8081 (NiceGUI)
 ```
 
-`src/config.ini` git'e girmez; dört bölüm (`DATABASE`, `FULLDATA`, `GSMDATA`, `ADRESSDATA`) aynı sunucuyu farklı veritabanlarıyla gösterir. Örnek dosya `port = 3307`, `charset = utf8mb4`, `connect_timeout = 10` ve `read_timeout = 600` ile gelir. `101m` D1 kararıyla donduruldu; örnekteki `DATABASE` bölümü de `109m`'ye işaret eder. Dosya izni `0600` olmalı (`chmod 600 src/config.ini`).
+`uv run data` NiceGUI sunucusunu 8080, `uv run old101` ise 8081 portunda başlatır; tarayıcı açılmazsa `http://localhost:8080` / `http://localhost:8081` adreslerine gidilebilir. Varsayılan bağlama `127.0.0.1` ile sınırlıdır; uzak erişim için `run(host=...)` açıkça verilmelidir. Portu değiştirmek için `DataProphetApp().run(port=...)` veya `Old101App().run(port=...)` kullanın.
+
+`src/config.ini` git'e girmez; beş bölüm (`DATABASE`, `FULLDATA`, `GSMDATA`, `ADRESSDATA`, `OLD101`) aynı sunucuyu farklı veritabanlarıyla gösterir. `OLD101` bölümü `101m`'ye işaret eder (yoksa `DATABASE` kullanılır); örnek dosya `port = 3307`, `charset = utf8mb4`, `connect_timeout = 10` ve `read_timeout = 600` ile gelir. Dosya izni `0600` olmalı (`chmod 600 src/config.ini`).
 
 ## Yerel veritabanı
 
@@ -49,7 +52,7 @@ uv run ruff format --check .   # biçim
 uv run ty check src            # tip denetimi
 uv run python -m unittest discover -s tests -t .
 
-# Kapsam (dondurulmuş old101/main hariç, dal kapsamı, eşik %90)
+# Kapsam (UI/giriş modülleri hariç, dal kapsamı, eşik %90)
 uv run python -m coverage run -m unittest discover -s tests -t .
 uv run python -m coverage report --fail-under=90
 
@@ -58,6 +61,6 @@ uv run python scripts/mutation.py --threshold 85
 uv run python scripts/mutation.py --module src/services/search.py --show-survivors
 ```
 
-Testler stdlib `unittest` kullanır; canlı veritabanına ihtiyaç duyan vakalar DB yoksa atlanır. Canlı vakalar gerçek TC taşımaz: `DP_TEST_TC`, `DP_TEST_MOTHER_TC`, `DP_TEST_SECOND_TC` ortam değişkenleri verilmedikçe `skip` olur (aile satır sayıları bu üç kayda göre beklenir).
+Testler stdlib `unittest` kullanır; GUI testleri tarayıcı gerektirmez: `Dialogs` taklidi ve satır içinde çalışan `io_runner` enjekte edilir. Canlı veritabanına ihtiyaç duyan vakalar DB yoksa atlanır. Canlı vakalar gerçek TC taşımaz: `DP_TEST_TC`, `DP_TEST_MOTHER_TC`, `DP_TEST_SECOND_TC` ortam değişkenleri verilmedikçe `skip` olur (aile satır sayıları bu üç kayda göre beklenir).
 
 Mutasyon testi `cosmic-ray` kullanır. `src/utils.py`, `models.py`, `paths.py`, `database.py`, `services/*.py` ve GUI'nin davranış işleyicileri mutate edilir; anotasyonlardaki `str | None` gibi `BitOr` mutantları Python 3.15'te çalışma zamanında değerlendirilmediği için eşdeğer sayılıp elenir. Skor hedefi `%85`; altında komut `exit=1` verir.

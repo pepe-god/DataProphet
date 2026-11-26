@@ -43,11 +43,11 @@ Biçim: açık görev `- [ ] #<sayı> <başlık>`, biten görev `- [x] #<sayı> 
 
 | Karar | Durum |
 |---|---|
-| D1 → old101 kaderi | **dondur**: `101m` veritabanı `db/` altında yok, `old101.py` `109m` şemasıyla uyumsuz, canlı doğrulama yolu yok → port etmek test edilemez; `#17` uygulanır. |
+| D1 → old101 kaderi | **port**: #55 ile geri alındı; `src/old101/` NiceGUI, `OLD101`/`101m`, 8081. |
 | D2 → DB adları | `Person` alanları `TC`, `ANNETC` olarak kalır; Türkçeleştirme yalnızca etiketlerde. |
 | D3 → `./index/` | çıktı dizini proje kökünde kalır, tek `INDEX_DIR` sabitine bağlanır. |
 
-D1 → dondur
+D1 → port
 
 ## Tuzaklar
 
@@ -316,3 +316,32 @@ D1 → dondur
 - Ek duman: `./scripts/mariadb-local.sh start` (3307), `uv run data` ile GUI, `uv run ty check src`, değişen her sorgu için `EXPLAIN` (`type=ALL` kabul edilemez, 108M satır).
 - Test kalitesi turu: `#31`–`#38` kabul komutları sırayla; son tam turda kapsam `fail_under=90`, mutasyon `--threshold 85` ve `uv run python -m unittest discover -s tests -t .` birlikte `exit=0`.
 - #39–#54 tamamlandı; 16 `kabul:` komutu PASS, `- kanıt:` satırları güncel. #45/#46, #26'nın eksik GUI kısımlarını tamamladı.
+
+## #55 — 101 uygulaması NiceGUI'ye geçirildi (D1 geri alındı)
+
+- [x] #55 `src/old101.py` (578 satırlık Tk kodu) kaldırıldı; yerine `src/old101/service.py`, `src/old101/ui.py`, `src/old101/__init__.py` eklendi. İki uygulama da NiceGUI: 8080 / 8081.
+- kabul: `test ! -e src/old101.py && test -f src/old101/ui.py && grep -q 'old101 = "src.old101:main"' pyproject.toml`
+- kanıt: kabul PASS; console script korundu, `tkinter` hiç import edilmiyor (subprocess testi).
+- [x] #55b `OLD101` yapılandırma bölümü eklendi (`database = 101m`), `DATABASE` fallback olarak kaldı; README/AGENTS/coverage kapsamı güncellendi.
+- kabul: `grep -q '^\[OLD101\]' src/config.ini.example && grep -q 'src/old101/ui.py' pyproject.toml`
+- kanıt: kabul PASS.
+- [x] #55c Servis sadeleştirildi: iş başına bağlantı, sayfalı arama, soy ağacı CSV'si, 0600 dosya izni, LIKE kaçışı, CSV formül temizliği.
+- kabul: `uv run python -m coverage report --fail-under=90`
+- kanıt: `src/old101/service.py` 205 stmt / 52 branch, %99; toplam %99.
+- [x] #55d Uçtan uca doğrulama.
+- kabul: `uv run ruff check . && uv run ruff format --check . && uv run ty check src && uv run python -m unittest discover -s tests -t . && uv run python scripts/mutation.py --threshold 85`
+- kanıt: tüm komutlar `exit=0`; 271 test (2 canlı DB atlandı); mutasyon toplam %92.5 (eşik %85). Tarayıcıda `http://localhost:8081`: iki sekme açıldı; geçersiz TC ve boş arama uyarıları görüldü.
+
+
+## #56 — NiceGUI sonrası review bulguları
+- [x] İstemci başına durum: `ui.run(root=...)` her tarayıcı istemcisi için yeni `DataProphetApp` / `Old101App` üretiyor; `_busy`, `_active_jobs`, `_confirming`, giriş değerleri ve butonlar artık ortak değil.
+- [x] Ağ paylaşımı: her iki `run()` varsayılanı `host="127.0.0.1"`, `reload=False`; uzak erişim açıkça `host=` istenirse mümkün.
+- [x] Confirm yarışı: `_confirming` latch'i, onay bekleyen ikinci arama tıklamasını engelliyor; kabul edilen istek tek sefer çalışıyor (`TestSearchClick.test_confirmation_latch_blocks_second_click`).
+- [x] old101 kaynak sızıntısı: GSM bağlantısı kurulamazsa ana bağlantı kapanıyor; cursors her yolda kapanıyor.
+- [x] old101 CSV güvenliği: metadata kriterleri değer başına `csv_cell()` ile temizleniyor; formül enjeksiyonu engelleniyor.
+- [x] old101 TC doğrulama: geçersiz çocuk/ebeveyn TC'leri sorgulanmıyor, GSM sorgusuna girilmiyor; kardeş sorgusu yalnızca geçerli ebeveyn kolonlarıyla kuruluyor.
+- [x] old101 yapılandırma: `port`, `connect_timeout`, `read_timeout` sayıya çevriliyor; bozuk değer `Old101Error` oluyor.
+- [x] Hatalı iş sonrası GUI kilitleri: worker hata verse de her iki buton ve durum etiketi "Hazır" dönüyor.
+- [x] Belgeler: `README.md` 101m/loopback/port bilgisi; `todo.md` D1 kararı port olarak güncellendi.
+- kanıt: `uv run ruff format --check .` 29 dosya temiz; `uv run ruff check .` All checks passed; `uv run ty check src` All checks passed; `uv run python -m coverage run -m unittest discover -s tests -t .` 279 test OK (2 canlı DB atlandı); `coverage report --fail-under=90` TOPLAM %99 (1006 stmt, 270 dal); `uv run python scripts/mutation.py --threshold 85` TOPLAM %92.4 (571/618), `exit=0`.
+- kanıt (tarayıcı): `http://127.0.0.1:8080` ve `http://127.0.0.1:8081` açıldı; her iki uygulamada geçersiz TC uyarısı görünür, sekmeler ve kontroller render edildi.

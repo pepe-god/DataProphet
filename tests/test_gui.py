@@ -1,476 +1,383 @@
-import importlib
-import sys
+import asyncio
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
-from src.gui import DEFAULT_RESULT_LIMIT, STATUS_READY, DataProphetApp
+from nicegui.client import Client
+from nicegui.page import page
+
+from src.gui import DEFAULT_RESULT_LIMIT, STATUS_READY, BrowserDialogs, DataProphetApp
 from src.models import SEARCH_FIELDS_MAP
+from src.services.base import QueryError
 
 VALID_TC = "12345678901"
 
 
-class FakeRoot:
-    """mainloop/after yerine çağrıları kaydeden sahte kök pencere."""
+class FakeDialogs:
+    def __init__(self, *answers: bool):
+        self.answers = list(answers)
+        self.confirmations: list[tuple[str, str]] = []
+        self.messages: list[tuple[str, str, str]] = []
+
+    async def confirm(self, title: str, message: str) -> bool:
+        self.confirmations.append((title, message))
+        return self.answers.pop(0) if self.answers else True
+
+    def info(self, title: str, message: str) -> None:
+        self.messages.append(("info", title, message))
+
+    def warn(self, title: str, message: str) -> None:
+        self.messages.append(("warn", title, message))
+
+    def error(self, title: str, message: str) -> None:
+        self.messages.append(("error", title, message))
+
+
+class BlockingDialogs(FakeDialogs):
+    """Confirm bekleyen ikinci tıklamayı kilitleme yarışını test eder."""
 
     def __init__(self):
-        self.after_calls = []
-        self.events = []
+        super().__init__()
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
 
-    def after(self, delay, callback):
-        self.after_calls.append((delay, callback))
-
-    def mainloop(self):
-        self.events.append("mainloop")
-
-    def run_pending(self):
-        pending, self.after_calls = self.after_calls, []
-        for _, callback in pending:
-            callback()
-        return len(pending)
+    async def confirm(self, title, message):
+        self.started.set()
+        await self.release.wait()
+        return True
 
 
-class FakeEntry:
-    def __init__(self, value=""):
-        self.value = value
-
-    def get(self):
-        return self.value
+async def inline_io(callback, *args, **kwargs):
+    return callback(*args, **kwargs)
 
 
-class FakeButton:
-    def __init__(self):
-        self.states = []
-
-    def config(self, **kwargs):
-        self.states.append(kwargs["state"])
-
-    @property
-    def state(self):
-        return self.states[-1] if self.states else None
-
-
-class FakeVar:
-    def __init__(self, value=""):
-        self.value = value
-
-    def set(self, value):
-        self.value = value
-
-    def get(self):
-        return self.value
-
-
-class FakeExecutor:
-    def __init__(self):
-        self.submitted = []
-        self.shutdowns = []
-
-    def submit(self, fn, *args):
-        self.submitted.append((fn, args))
-
-    def shutdown(self, wait=True):
-        self.shutdowns.append(wait)
-
-
-class GuiTestCase(unittest.TestCase):
-    def make_app(self, entries=None, family_value=""):
-        app = object.__new__(DataProphetApp)
-        app.root = FakeRoot()
-        app.executor = FakeExecutor()
-        app.search_service = Mock()
-        app.search_entries = {} if entries is None else entries
-        app.family_entry = FakeEntry(family_value)
-        app.search_button = FakeButton()
-        app.family_button = FakeButton()
-        app.status_var = FakeVar(STATUS_READY)
-        app.limit_entry = FakeEntry(str(DEFAULT_RESULT_LIMIT))  # ty: ignore[invalid-assignment]
-        app._closed = False
+class GuiTestCase(unittest.IsolatedAsyncioTestCase):
+    def make_app(self, *, answers=(), search=None, family=None):
+        self.dialogs = FakeDialogs(*answers)
+        self.search_service = search or Mock(search=Mock(return_value=("/tmp/out.csv", 3, 1.5)))
+        self.family_service = family or Mock(
+            generate_tree=Mock(return_value="Kaydedildi: /tmp/a.csv")
+        )
+        app = DataProphetApp(
+            search_service=self.search_service,
+            family_service_factory=lambda: self.family_service,
+            io_runner=inline_io,
+            dialogs=self.dialogs,
+        )
+        with Client(page("/")):
+            app.build()
         return app
 
 
-class TestGuiLayout(unittest.TestCase):
-    def test_search_fields_fit_ten_rows(self):
-        self.assertEqual((len(SEARCH_FIELDS_MAP) + 1) // 2, 10)
-
-    def test_import_does_not_create_tk_window(self):
-        import tkinter as tk
-
-        self.assertIsNone(tk._default_root)
-        module = importlib.import_module("src.gui")
-        self.assertTrue(hasattr(module, "DataProphetApp"))
-        self.assertIsNone(tk._default_root)
-
-    def test_import_is_idempotent(self):
-        first = importlib.import_module("src.gui")
-        second = importlib.import_module("src.gui")
-        self.assertIs(first, second)
-        self.assertIn("src.gui", sys.modules)
-        self.assertEqual(second.STATUS_READY, "Hazır")
-
-
 class TestGuiBuild(GuiTestCase):
-    def build(self):
-        with (
-            patch("src.gui.tk") as tk_mock,
-            patch("src.gui.ttk"),
-            patch("src.gui.ThreadPoolExecutor") as pool_cls,
-            patch("src.gui.SearchService") as search_cls,
-        ):
-            app = DataProphetApp()
-        return app, tk_mock, pool_cls, search_cls
+    async def test_constants_and_layout(self):
+        self.assertEqual(STATUS_READY, "Hazır")
+        self.assertEqual(DEFAULT_RESULT_LIMIT, 500_000)
+        app = self.make_app()
+        self.assertEqual(set(app.search_entries), set(SEARCH_FIELDS_MAP.values()))
+        self.assertEqual(app.limit_entry.value, str(DEFAULT_RESULT_LIMIT))
+        self.assertIsNotNone(app.family_entry)
+        self.assertIsNotNone(app.search_button)
+        self.assertIsNotNone(app.family_button)
+        self.assertEqual(app.status_label.text, STATUS_READY)
+        self.assertTrue(app.search_button.enabled)
+        self.assertTrue(app.family_button.enabled)
 
-    def test_init_configures_window_and_services(self):
-        app, tk_mock, pool_cls, search_cls = self.build()
-
-        app.root.title.assert_called_once_with("DataProphet v2.0 - Crystal")
-        app.root.geometry.assert_called_once_with("800x700")
-        app.root.configure.assert_called_once_with(bg="#2d3436")
-        pool_cls.assert_called_once_with(max_workers=4)
-        search_cls.assert_called_once_with()
-
-    def test_build_ui_creates_one_entry_per_search_field(self):
-        app, tk_mock, _, _ = self.build()
-
-        self.assertEqual(list(app.search_entries), list(SEARCH_FIELDS_MAP.values()))
-        labels = [call.kwargs.get("text") for call in tk_mock.Label.call_args_list]
-        self.assertIn("DATAPROPHET", labels)
-
-    def test_build_ui_adds_two_tabs_and_wires_buttons(self):
-        app, tk_mock, _, _ = self.build()
-
-        self.assertEqual(app.notebook.add.call_count, 2)
-        tab_texts = [call.kwargs["text"] for call in app.notebook.add.call_args_list]
-        self.assertIn("  🔍  Gelişmiş Arama  ", tab_texts)
-        self.assertIn("  🌳  Soy Ağacı Sorgula  ", tab_texts)
-
-        commands = [
-            call.kwargs["command"]
-            for call in tk_mock.Button.call_args_list
-            if "command" in call.kwargs
-        ]
-        self.assertEqual(len(commands), 2)
-        self.assertIn(app._on_search_click, commands)
-        self.assertIn(app._on_family_click, commands)
-
-    def test_build_ui_sets_ready_status_bar(self):
-        app, tk_mock, _, _ = self.build()
-
-        tk_mock.StringVar.assert_called_once_with(value=STATUS_READY)
-        self.assertIs(app.status_var, tk_mock.StringVar.return_value)
-        status_label = tk_mock.Label.call_args_list[-1]
-        self.assertIs(status_label.kwargs["textvariable"], app.status_var)
+    async def test_requested_limit_variants(self):
+        app = self.make_app()
+        self.assertEqual(app._requested_limit(), DEFAULT_RESULT_LIMIT)
+        app.limit_entry.value = "1000"
+        self.assertEqual(app._requested_limit(), 1000)
+        app.limit_entry.value = "sınırsız"
+        self.assertIsNone(app._requested_limit())
+        app.limit_entry.value = "unlimited"
+        self.assertIsNone(app._requested_limit())
+        app.limit_entry.value = "abc"
+        self.assertEqual(app._requested_limit(), DEFAULT_RESULT_LIMIT)
+        app.limit_entry.value = "0"
+        self.assertIsNone(app._requested_limit())
 
 
 class TestSearchClick(GuiTestCase):
-    def test_empty_values_do_not_submit(self):
-        app = self.make_app({"AD": FakeEntry("   "), "SOYAD": FakeEntry("")})
-        with patch("src.gui.messagebox") as box:
-            app._on_search_click()
+    async def test_empty_values_do_not_submit(self):
+        app = self.make_app()
+        await app._on_search_click()
+        self.assertEqual(self.dialogs.confirmations, [])
+        self.search_service.search.assert_not_called()
+        self.assertFalse(app._busy)
 
-        self.assertEqual(app.executor.submitted, [])
-        box.askyesno.assert_not_called()
-        self.assertEqual(app.status_var.get(), STATUS_READY)
-        self.assertIsNone(app.search_button.state)
+    async def test_wildcard_needs_confirmation(self):
+        app = self.make_app(answers=[False])
+        app.search_entries["AD"].value = "A%i"
+        await app._on_search_click()
+        self.assertEqual(self.dialogs.confirmations[0][0], "Geniş Tarama")
+        self.assertIn("%", self.dialogs.confirmations[0][1])
+        self.search_service.search.assert_not_called()
+        self.assertFalse(app._busy)
 
-    def test_values_are_stripped_and_blank_ones_dropped(self):
-        app = self.make_app({"AD": FakeEntry("  Ali  "), "SOYAD": FakeEntry("   ")})
-        with patch("src.gui.messagebox") as box:
-            app._on_search_click()
+    async def test_accepted_wildcard_submits_trimmed_conditions(self):
+        app = self.make_app(answers=[True])
+        app.search_entries["AD"].value = "  A%i  "
+        app.search_entries["SOYAD"].value = "   "
+        await app._on_search_click()
+        self.search_service.search.assert_called_once_with(
+            {"AD": "A%i"}, limit=DEFAULT_RESULT_LIMIT
+        )
+        self.assertEqual(len(self.dialogs.confirmations), 1)
+        self.assertFalse(app._busy)
+        self.assertEqual(app.status_label.text, STATUS_READY)
 
-        self.assertEqual(len(app.executor.submitted), 1)
-        fn, args = app.executor.submitted[0]
-        self.assertEqual(fn, app._run_search)
-        self.assertEqual(args, ({"AD": "Ali"}, 500_000))
-        box.askyesno.assert_not_called()
-        self.assertEqual(app.status_var.get(), "Arama yapılıyor...")
-        self.assertEqual(app.search_button.state, "disabled")
-        self.assertEqual(app.family_button.state, "disabled")
+    async def test_unlimited_needs_confirmation(self):
+        app = self.make_app(answers=[False])
+        app.limit_entry.value = "sınırsız"
+        app.search_entries["AD"].value = "A"
+        await app._on_search_click()
+        self.assertEqual(self.dialogs.confirmations[0][0], "Sınırsız Arama")
+        self.search_service.search.assert_not_called()
 
-    def test_percent_asks_for_confirmation(self):
-        app = self.make_app({"AD": FakeEntry(" % ")})  # kırpılınca '%' kalır
-        with patch("src.gui.messagebox") as box:
-            box.askyesno.return_value = True
-            app._on_search_click()
+        accepted = self.make_app(answers=[True])
+        accepted.limit_entry.value = "unlimited"
+        accepted.search_entries["AD"].value = "A"
+        await accepted._on_search_click()
+        self.search_service.search.assert_called_with({"AD": "A"}, limit=None)
 
-        box.askyesno.assert_called_once()
-        self.assertEqual(box.askyesno.call_args.args[0], "Geniş Tarama")
-        self.assertIn("108M satır", box.askyesno.call_args.args[1])
-        self.assertEqual(app.executor.submitted[0][1], ({"AD": "%"}, 500_000))
-
-    def test_rejected_confirmation_does_not_submit(self):
-        app = self.make_app({"AD": FakeEntry("%ali%")})
-        with patch("src.gui.messagebox") as box:
-            box.askyesno.return_value = False
-            app._on_search_click()
-
-        self.assertEqual(app.executor.submitted, [])
-        self.assertEqual(app.status_var.get(), STATUS_READY)
-        self.assertIsNone(app.search_button.state)
-
-    def test_percent_inside_wider_value_still_prompts(self):
-        app = self.make_app({"AD": FakeEntry("A%i")})
-        with patch("src.gui.messagebox") as box:
-            box.askyesno.return_value = True
-            app._on_search_click()
-
-        box.askyesno.assert_called_once()
-        self.assertEqual(app.executor.submitted[0][1], ({"AD": "A%i"}, 500_000))
+    async def test_confirmation_latch_blocks_second_click(self):
+        dialogs = BlockingDialogs()
+        service = Mock(search=Mock(return_value=("/tmp/out.csv", 1, 0.5)))
+        app = DataProphetApp(
+            search_service=service,
+            family_service_factory=lambda: Mock(),
+            io_runner=inline_io,
+            dialogs=dialogs,
+        )
+        with Client(page("/")):
+            app.build()
+        app.search_entries["AD"].value = "A%i"
+        first = asyncio.create_task(app._on_search_click())
+        await dialogs.started.wait()
+        second = asyncio.create_task(app._on_search_click())
+        await asyncio.sleep(0)
+        self.assertTrue(app._confirming)
+        dialogs.release.set()
+        await asyncio.gather(first, second)
+        service.search.assert_called_once()
 
 
 class TestFamilyClick(GuiTestCase):
-    def test_invalid_tc_warns_and_does_not_submit(self):
-        for bad in ("123", "", "1234567890a", "00000000000"):
-            with self.subTest(tc=bad):
-                app = self.make_app(family_value=bad)
-                with patch("src.gui.messagebox") as box:
-                    app._on_family_click()
+    async def test_invalid_tc_warns_and_does_not_submit(self):
+        app = self.make_app()
+        app.family_entry.value = "123"
+        await app._on_family_click()
+        self.assertEqual(self.dialogs.messages[-1], ("warn", "Hata", "Geçersiz TC Numarası!"))
+        self.family_service.generate_tree.assert_not_called()
+        self.assertFalse(app._busy)
 
-                box.showwarning.assert_called_once_with("Hata", "Geçersiz TC Numarası!")
-                self.assertEqual(app.executor.submitted, [])
-                self.assertEqual(app.status_var.get(), STATUS_READY)
-
-    def test_valid_tc_is_stripped_and_submitted(self):
-        app = self.make_app(family_value=f"  {VALID_TC}  ")
-        with patch("src.gui.messagebox") as box:
-            app._on_family_click()
-
-        box.showwarning.assert_not_called()
-        fn, args = app.executor.submitted[0]
-        self.assertEqual(fn, app._run_family)
-        self.assertEqual(args, (VALID_TC,))
-        self.assertEqual(app.status_var.get(), "Soy ağacı hazırlanıyor...")
-        self.assertEqual(app.search_button.state, "disabled")
-        self.assertEqual(app.family_button.state, "disabled")
+    async def test_valid_tc_submits_and_reports_file(self):
+        app = self.make_app()
+        app.family_entry.value = f" {VALID_TC} "
+        await app._on_family_click()
+        self.family_service.generate_tree.assert_called_once_with(VALID_TC)
+        self.assertEqual(self.dialogs.messages[-1], ("info", "Sonuç", "Kaydedildi: /tmp/a.csv"))
+        self.assertFalse(app._busy)
 
 
 class TestRunSearch(GuiTestCase):
-    def test_success_message_is_deferred_to_ui_thread(self):
+    async def test_success_reports_count_duration_and_path(self):
         app = self.make_app()
-        app.search_service.search.return_value = ("index/arama.csv", 42, 1.2349)
-        with patch("src.gui.messagebox") as box:
-            app._run_search({"AD": "Ali"})
-            box.showinfo.assert_not_called()
+        app._active_jobs = 1
+        await app._run_search({"AD": "A"}, 10)
+        self.search_service.search.assert_called_once_with({"AD": "A"}, limit=10)
+        level, title, msg = self.dialogs.messages[-1]
+        self.assertEqual((level, title), ("info", "Tamamlandı"))
+        self.assertIn("3 kayıt bulundu.", msg)
+        self.assertIn("Süre: 1.50s", msg)
+        self.assertIn("/tmp/out.csv", msg)
+        self.assertNotIn("Dikkat", msg)
+        self.assertEqual(app.status_label.text, STATUS_READY)
+        self.assertTrue(app.search_button.enabled)
 
-            self.assertEqual(app.root.run_pending(), 2)
-            box.showinfo.assert_called_once_with(
-                "Tamamlandı", "42 kayıt bulundu.\nSüre: 1.23s\nDosya: index/arama.csv"
-            )
-            box.showerror.assert_not_called()
+    async def test_large_result_adds_warning(self):
+        self.search = Mock(search=Mock(return_value=("/tmp/o.csv", 500_000, 2.0)))
+        app = self.make_app(search=self.search)
+        app._active_jobs = 1
+        await app._run_search({"AD": "A"})
+        self.assertIn("Dikkat: büyük sonuç kümesi", self.dialogs.messages[-1][2])
 
-        app.search_service.search.assert_called_once_with({"AD": "Ali"}, limit=500_000)
-        self.assertEqual(app.status_var.get(), STATUS_READY)
-        self.assertEqual(app.search_button.state, "normal")
-        self.assertEqual(app.family_button.state, "normal")
+    async def test_query_error_hides_sql_detail(self):
+        self.search = Mock(search=Mock(side_effect=QueryError("Bağlantı yok\nSorgu: SECRET")))
+        app = self.make_app(search=self.search)
+        app._active_jobs = 1
+        await app._run_search({"AD": "A"})
+        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Arama hatası: Bağlantı yok"))
+        self.assertFalse(app._busy)
 
-    def test_large_result_adds_warning(self):
-        app = self.make_app()
-        app.search_service.search.return_value = ([], 500_001, 2.0)
-        with patch("src.gui.messagebox") as box:
-            app._run_search({"AD": "%"})
-            app.root.run_pending()
-
-        message = box.showinfo.call_args.args[1]
-        self.assertTrue(message.startswith("500001 kayıt bulundu.\nSüre: 2.00s"))
-        self.assertIn("Dikkat: büyük sonuç kümesi", message)
-
-    def test_exact_threshold_adds_warning(self):
-        app = self.make_app()
-        app.search_service.search.return_value = ([], 500_000, 2.0)
-        with patch("src.gui.messagebox") as box:
-            app._run_search({})
-            app.root.run_pending()
-
-        self.assertIn("Dikkat: büyük sonuç kümesi", box.showinfo.call_args.args[1])
-
-    def test_just_below_threshold_has_no_warning(self):
-        app = self.make_app()
-        app.search_service.search.return_value = ([], 499_999, 2.0)
-        with patch("src.gui.messagebox") as box:
-            app._run_search({})
-            app.root.run_pending()
-
-        message = box.showinfo.call_args.args[1]
-        self.assertNotIn("Dikkat", message)
-
-    def test_error_is_reported_and_idle_still_runs(self):
-        app = self.make_app()
-        app.search_service.search.side_effect = ValueError("boom")
-        with patch("src.gui.messagebox") as box:
-            app._run_search({"AD": "Ali"})
-            box.showerror.assert_not_called()
-
-            self.assertEqual([delay for delay, _ in app.root.after_calls], [0, 0])
-            app.root.run_pending()
-            box.showerror.assert_called_once_with("Hata", "Arama hatası: boom")
-            box.showinfo.assert_not_called()
-
-        self.assertEqual(app.status_var.get(), STATUS_READY)
-        self.assertEqual(app.search_button.state, "normal")
-        self.assertEqual(app.family_button.state, "normal")
-
-    def test_idle_is_scheduled_after_message(self):
-        app = self.make_app()
-        app.search_service.search.return_value = ([], 1, 0.5)
-        with patch("src.gui.messagebox"):
-            app._run_search({})
-
-        self.assertEqual([delay for delay, _ in app.root.after_calls], [0, 0])
+    async def test_generic_error_is_visible(self):
+        self.search = Mock(search=Mock(side_effect=RuntimeError("boom")))
+        app = self.make_app(search=self.search)
+        app._active_jobs = 1
+        await app._run_search({"AD": "A"})
+        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Arama hatası: boom"))
 
 
 class TestRunFamily(GuiTestCase):
-    def test_success_shows_tree_and_resets_status(self):
+    async def test_success_shows_tree_result_and_resets_status(self):
         app = self.make_app()
-        app.status_var.set("Soy ağacı hazırlanıyor...")
-        with (
-            patch("src.gui.FamilyService") as family_cls,
-            patch("src.gui.messagebox") as box,
-        ):
-            family_cls.return_value.generate_tree.return_value = "AĞAÇ"
-            app._run_family(VALID_TC)
-            box.showinfo.assert_not_called()
-            self.assertEqual([delay for delay, _ in app.root.after_calls], [0, 0])
+        app._active_jobs = 1
+        await app._run_family(VALID_TC)
+        self.assertEqual(self.dialogs.messages[-1], ("info", "Sonuç", "Kaydedildi: /tmp/a.csv"))
+        self.assertEqual(app.status_label.text, STATUS_READY)
+        self.assertTrue(app.family_button.enabled)
 
-            self.assertEqual(app.root.run_pending(), 2)
-            box.showinfo.assert_called_once_with("Sonuç", "AĞAÇ")
-
-        family_cls.assert_called_once_with()
-        family_cls.return_value.generate_tree.assert_called_once_with(VALID_TC)
-        self.assertEqual(app.status_var.get(), STATUS_READY)
-        self.assertEqual(app.search_button.state, "normal")
-
-    def test_error_shows_error_and_resets_status(self):
-        app = self.make_app()
-        with (
-            patch("src.gui.FamilyService") as family_cls,
-            patch("src.gui.messagebox") as box,
-        ):
-            family_cls.return_value.generate_tree.side_effect = RuntimeError("yok")
-            app._run_family(VALID_TC)
-            self.assertEqual([delay for delay, _ in app.root.after_calls], [0, 0])
-            app.root.run_pending()
-
-            box.showerror.assert_called_once_with("Hata", "Soy ağacı hatası: yok")
-            box.showinfo.assert_not_called()
-
-        self.assertEqual(app.status_var.get(), STATUS_READY)
-        self.assertEqual(app.search_button.state, "normal")
-        self.assertEqual(app.family_button.state, "normal")
+    async def test_error_is_visible(self):
+        self.family = Mock(generate_tree=Mock(side_effect=RuntimeError("yok")))
+        app = self.make_app(family=self.family)
+        app._active_jobs = 1
+        await app._run_family(VALID_TC)
+        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Soy ağacı hatası: yok"))
+        self.assertFalse(app._busy)
 
 
 class TestBusyIdle(GuiTestCase):
-    def test_set_busy_disables_both_buttons(self):
+    async def test_set_busy_disables_both_buttons(self):
         app = self.make_app()
-        app.status_var.set("Arama yapılıyor...")
         app._set_busy()
+        self.assertTrue(app._busy)
+        self.assertFalse(app.search_button.enabled)
+        self.assertFalse(app.family_button.enabled)
 
-        self.assertEqual(app.search_button.states, ["disabled"])
-        self.assertEqual(app.family_button.states, ["disabled"])
-        self.assertEqual(app.status_var.get(), "Arama yapılıyor...")
-
-    def test_set_idle_restores_buttons_and_status_text(self):
+    async def test_set_idle_enables_both_buttons(self):
         app = self.make_app()
-        app.status_var.set("Arama yapılıyor...")
-        app._set_idle()
-
-        self.assertEqual(app.status_var.get(), "Hazır")
-        self.assertEqual(app.search_button.states, ["normal"])
-        self.assertEqual(app.family_button.states, ["normal"])
-
-    def test_click_works_after_idle(self):
-        app = self.make_app({"AD": FakeEntry("Ali")})
         app._set_busy()
         app._set_idle()
         self.assertFalse(app._busy)
-        with patch("src.gui.messagebox"):
-            app._on_search_click()
-        self.assertEqual(len(app.executor.submitted), 1)
+        self.assertTrue(app.search_button.enabled)
+        self.assertTrue(app.family_button.enabled)
+
+    async def test_busy_clicks_are_ignored(self):
+        app = self.make_app()
+        app.search_entries["AD"].value = "A"
+        app.family_entry.value = VALID_TC
+        app._busy = True
+        await app._on_search_click()
+        await app._on_family_click()
+        self.search_service.search.assert_not_called()
+        self.family_service.generate_tree.assert_not_called()
+
+    async def test_idle_waits_for_last_job(self):
+        app = self.make_app()
+        app._active_jobs = 2
+        self.assertFalse(app._finish_job())
+        self.assertEqual(app._active_jobs, 1)
+        self.assertTrue(app._finish_job())
+        self.assertEqual(app._active_jobs, 0)
 
 
 class TestLifecycle(GuiTestCase):
-    def test_destroy_shuts_down_executor_and_pools(self):
+    async def test_destroy_closes_pools(self):
         app = self.make_app()
         with patch("src.gui.DatabaseProvider.closeall") as closeall:
             app.destroy()
-
-        self.assertEqual(app.executor.shutdowns, [True])
-        closeall.assert_called_once_with()
         self.assertTrue(app._closed)
+        closeall.assert_called_once_with()
 
-    def test_run_starts_mainloop_then_destroys(self):
+    async def test_closed_app_skips_ui_callbacks(self):
         app = self.make_app()
-        app.destroy = lambda: app.root.events.append("destroy")
-        app.run()
+        with patch("src.gui.DatabaseProvider.closeall"):
+            app.destroy()
+        app._active_jobs = 1
+        with patch.object(app, "_set_idle") as idle:
+            await app._run_search({"AD": "A"})
+        self.assertEqual(self.dialogs.messages, [])
+        idle.assert_not_called()
 
-        self.assertEqual(app.root.events, ["mainloop", "destroy"])
-
-
-class TestGuiHardening(GuiTestCase):
-    def test_busy_click_is_ignored(self):
-        app = self.make_app({"AD": FakeEntry("Ali")})
-        app._set_busy()
-        with patch("src.gui.messagebox"):
-            app._on_search_click()
-        self.assertEqual(app.executor.submitted, [])
-
-    def test_family_return_while_busy_is_ignored(self):
-        app = self.make_app(family_value=VALID_TC)
-        app._set_busy()
-        with patch("src.gui.messagebox"):
-            app._on_family_click()
-        self.assertEqual(app.executor.submitted, [])
-
-    def test_unlimited_cancelled_before_submit(self):
-        app = self.make_app({"SOYAD": FakeEntry("YILMAZ")})
-        app.limit_entry = FakeEntry("0")
-        with patch("src.gui.messagebox") as box:
-            box.askyesno.return_value = False
-            app._on_search_click()
-        self.assertEqual(app.executor.submitted, [])
-        box.askyesno.assert_called_once()
-
-    def test_limit_is_passed_to_search(self):
-        app = self.make_app({"AD": FakeEntry("Ali")})
-        app.limit_entry = FakeEntry("100")
-        with patch("src.gui.messagebox"):
-            app._on_search_click()
-        _, args = app.executor.submitted[0]
-        self.assertEqual(args, ({"AD": "Ali"}, 100))
-
-    def test_negative_limit_asks_confirmation(self):
-        app = self.make_app({"AD": FakeEntry("Ali")})
-        app.limit_entry = FakeEntry("-1")
-        with patch("src.gui.messagebox") as box:
-            box.askyesno.return_value = False
-            app._on_search_click()
-        self.assertEqual(app.executor.submitted, [])
-        box.askyesno.assert_called_once()
-
-    def test_query_text_is_hidden_from_error_modal(self):
-        from src.services.base import QueryError
-
+    async def test_run_starts_server_and_registers_shutdown(self):
         app = self.make_app()
-        app.search_service.search.side_effect = QueryError("x\nSorgu: SELECT TC FROM 109m")
-        with patch("src.gui.messagebox") as box:
-            app._run_search({})
-            app.root.run_pending()
-        message = box.showerror.call_args.args[1]
-        self.assertNotIn("Sorgu:", message)
-        self.assertIn("x", message)
+        with patch("src.gui.app.on_shutdown") as on_shutdown, patch("src.gui.ui.run") as ui_run:
+            app.run(port=9000, show=False)
+        on_shutdown.assert_called_once_with(app.destroy)
+        ui_run.assert_called_once()
+        kwargs = ui_run.call_args.kwargs
+        self.assertTrue(callable(kwargs["root"]))
+        self.assertEqual(
+            (kwargs["host"], kwargs["port"], kwargs["show"], kwargs["reload"]),
+            ("127.0.0.1", 9000, False, False),
+        )
 
-    def test_worker_skips_ui_after_window_destroy(self):
+    async def test_root_factory_creates_independent_controllers(self):
         app = self.make_app()
-        app._closed = True
-        with patch("src.gui.messagebox"):
-            app._run_search({})
-        self.assertEqual(app.root.after_calls, [])
+        with patch("src.gui.ui.run") as ui_run:
+            app.run(port=9000, show=False)
+        root = ui_run.call_args.kwargs["root"]
+        created: list[tuple[Mock, dict]] = []
 
-    def test_idle_waits_for_last_job(self):
-        app = self.make_app()
-        app._active_jobs = 2
-        app.search_service.search.return_value = ("f", 1, 0.0)
-        with patch("src.gui.messagebox"):
-            app._run_search({})
-        self.assertEqual(len(app.root.after_calls), 1)
+        def factory(**kwargs):
+            client_app = Mock()
+            client_app.build = Mock(return_value=None)
+            created.append((client_app, kwargs))
+            return client_app
+
+        with patch("src.gui.DataProphetApp", side_effect=factory):
+            root()
+            root()
+        self.assertEqual(len(created), 2)
+        self.assertIsNot(created[0][0], created[1][0])
+        self.assertIs(created[0][1]["search_service"], app.search_service)
+        self.assertIs(created[0][1]["io_runner"], app._io_runner)
+        self.assertIs(created[0][1]["dialogs"], app._dialogs)
+
+    async def test_default_io_runner_is_run_io_bound(self):
+        self.make_app()
+        service = Mock(search=Mock(return_value=("/tmp/out.csv", 1, 0.5)))
+        with patch("src.gui.run.io_bound", new_callable=AsyncMock) as io_bound:
+            io_bound.return_value = ("/tmp/out.csv", 1, 0.5)
+            app = DataProphetApp(
+                search_service=service,
+                family_service_factory=lambda: Mock(),
+                dialogs=self.dialogs,
+            )
+            app._active_jobs = 1
+            await app._run_search({"AD": "A"})
+        io_bound.assert_awaited_once_with(service.search, {"AD": "A"}, limit=DEFAULT_RESULT_LIMIT)
+
+
+class TestBrowserDialogs(unittest.IsolatedAsyncioTestCase):
+    async def test_confirm_returns_result_and_deletes_dialog(self):
+        class FakeDialog:
+            def __init__(self):
+                self.deleted = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def submit(self, value):
+                self.submitted = value
+
+            def delete(self):
+                self.deleted = True
+
+            def __await__(self):
+                async def value():
+                    return True
+
+                return value().__await__()
+
+        fake = FakeDialog()
+        with Client(page("/")), patch("src.gui.ui.dialog", return_value=fake):
+            result = await BrowserDialogs().confirm("Başlık", "İçerik")
+        self.assertTrue(result)
+        self.assertTrue(fake.deleted)
+
+    async def test_notifications_use_expected_types(self):
+        dialogs = BrowserDialogs()
+        with patch("src.gui.ui.notify") as notify:
+            dialogs.info("T", "M")
+            self.assertEqual(notify.call_args.kwargs["type"], "positive")
+            dialogs.warn("T", "M")
+            self.assertEqual(notify.call_args.kwargs["type"], "warning")
+            dialogs.error("T", "M")
+            self.assertEqual(notify.call_args.kwargs["type"], "negative")
 
 
 if __name__ == "__main__":

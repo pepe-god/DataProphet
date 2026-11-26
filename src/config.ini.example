@@ -5,7 +5,17 @@ user = your_user
 password = your_password
 # pragma: allowlist secret
 database = 109m
-# 101m D1 kararıyla donduruldu; bu bölüm canlı 109m'ye işaret eder
+charset = utf8mb4
+connect_timeout = 10
+read_timeout = 600
+
+[OLD101]
+host = localhost
+port = 3307
+user = your_user
+password = your_password
+# pragma: allowlist secret
+database = 101m
 charset = utf8mb4
 connect_timeout = 10
 read_timeout = 600
