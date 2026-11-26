@@ -2,6 +2,9 @@
 
 Biçim: açık görev `- [ ] #<sayı> <başlık>`, biten görev `- [x] #<sayı> <başlık>`. Her görevin hemen altında `- kabul:` (çalıştırılabilir komut) ve `- bağımlı:` zorunlu. Biten göreve ayrıca `- kanıt:` eklenir. Madde silinmez; `- [ ]` → `- [x]` yapılır.
 
+> **Eski Tk dönemi uyarısı:** Aşağıdaki `#1`–`#55` maddelerindeki `messagebox`, `executor.submit`, `executor.shutdown(wait=True)`, `root.after`, `tk`, `status_var`, `askyesno` içeren kabul komutları ve `- kanıt:` satırları **eski Tk dönemi** kayıtlarıdır; güncel davranışı anlatmaz. Tamamlandı olarak korunur; geçerli davranış için kaynak koda bakın. Güncel yığın NiceGUI: `Dialogs` / `ui.notify`, `run.io_bound`, `_busy`, `_active_jobs`, `_closed`, `destroy()` → `DatabaseProvider.closeall()`.
+
+
 ## Ölçülen gerçeklik (kabul komutlarındaki sabitler buradan)
 
 | Tablo | Satır |
@@ -73,7 +76,7 @@ D1 → port
   - kabul: DATAPROPHET_CONFIG=/tmp/dp_yok.ini uv run python -c "from src.database import DatabaseProvider, ConfigError; DatabaseProvider.get_pool('FULLDATA')" 2>&1 | grep -q 'ConfigError:' && uv run python -c "import configparser; c=configparser.ConfigParser(); c.read('src/config.ini.example'); assert c['DATABASE']['password']=='your_password', repr(c['DATABASE']['password'])"
   - bağımlı: yok
   - kanıt: kabul exit=0; çıktı `src.database.ConfigError: Yapılandırma dosyası bulunamadı: /tmp/dp_yok.ini`; örnek dosyada `password == 'your_password'`
-- [x] #2 `src/services.py` ve `src/search.py`: bağlantı/sorgu hatasını `QueryError` ile yükselt, `except Exception: return []` yutmasını kaldır; `src/gui.py` hatayı `messagebox.showerror` ile gösterir
+- [x] #2 `src/services.py` ve `src/search.py`: bağlantı/sorgu hatasını `QueryError` ile yükselt, `except Exception: return []` yutmasını kaldır; `src/gui.py` hatayı `messagebox.showerror` ile gösterir (eski Tk dönemi)
   - kabul: printf '[FULLDATA]\nhost=127.0.0.1\nport=3399\nuser=x\npassword=x\ndatabase=109m\n' > /tmp/dp_dead.ini && DATAPROPHET_CONFIG=/tmp/dp_dead.ini uv run python -c "from src.services.search import SearchService, QueryError; SearchService().search({'SOYAD':'YILMAZ'})" 2>&1 | grep -q 'QueryError:'
   - bağımlı: #1
   - kanıt: kabul exit=0; çıktı `src.services.base.QueryError: [FULLDATA] bağlantı kurulamadı: … 2003 … Can't connect to MySQL server on '127.0.0.1:3399'`
@@ -148,7 +151,7 @@ D1 → port
 - [x] #20 GUI eşzamanlılığı: `src/gui.py` paylaşılan `self.family_service` yerine iş başına `FamilyService` üretsin, iş sürerken arama/mail butonları `disabled` olsun
   - kabul: ! grep -q 'self.family_service' src/gui.py && test "$(grep -c 'disabled' src/gui.py)" -ge 2 && uv run python -c "import src.gui"
   - bağımlı: #4
-  - kanıt: kabul exit=0; `_set_idle` + `root.after` ile `state="normal"`
+  - kanıt: kabul exit=0; `_set_idle` + `root.after` ile `state="normal"` (eski Tk dönemi)
 - [x] #21 Olmayan modül testleri: `src/search.py`, `src/family.py`, `src/gui.py`, `src/old101.py` için hiç test yok — `tests/test_search.py` (akış, dosya adı çakışması, hata yolu), `tests/test_family.py` (`get_relatives` tekrarı, `generate_tree` satır sayıları 13/26), `tests/test_gui.py` (buton satırı hesabı, `src.gui` importu), `tests/test_old101.py` (import yan etkisi yok) eklensin; en az 12 test vakası
   - kabul: uv run python -c "import unittest; names=['tests.test_search','tests.test_family','tests.test_gui','tests.test_old101']; s=unittest.defaultTestLoader.loadTestsFromNames(names); assert s.countTestCases()>=12, s.countTestCases()" && uv run python -m unittest tests.test_search tests.test_family tests.test_gui tests.test_old101 2>&1 | grep -qE '^OK'
   - bağımlı: #18
@@ -201,10 +204,10 @@ D1 → port
   - kabul: uv run python -m coverage run --branch -m unittest tests.test_family && uv run python -m coverage report --include='src/services/family.py' --fail-under=90
   - bağımlı: #31
   - kanıt: kabul exit=0; 217 stmt/86 dal %100 (ölü `if not all_tcs` dalı kaldırıldı); 42+ DB'siz test
-- [x] #34 GUI işleyici testleri: `tk` görüntüsü olmadan `object.__new__` + sahte widget'larla `_on_search_click` (boş/`%` onayı red-kabul), `_run_search` (başarı/hata/500k uyarısı/`_set_idle`), `_run_family`, `_set_busy`/`_set_idle`, `destroy` kapsansın
+- [x] #34 GUI işleyici testleri: `tk` görüntüsü olmadan `object.__new__` + sahte widget'larla `_on_search_click` (boş/`%` onayı red-kabul), `_run_search` (başarı/hata/500k uyarısı/`_set_idle`), `_run_family`, `_set_busy`/`_set_idle`, `destroy` kapsansın (eski Tk dönemi)
   - kabul: uv run python -m coverage run --branch -m unittest tests.test_gui && uv run python -m coverage report --include='src/gui.py' --fail-under=75
   - bağımlı: #31
-  - kanıt: kabul exit=0; 121 stmt/14 dal %100; 25 test gerçek Tk açmadan çalışıyor
+  - kanıt: kabul exit=0; 121 stmt/14 dal %100; 25 test gerçek Tk açmadan çalışıyor (eski Tk dönemi)
 - [x] #35 Veritabanı havuzu testleri: `MySQLConnectionPool` sahte; `INT_PARAMS` dönüşümü, yol başına config/pool cache'i, eksik bölüm, havuz kurulum hatası → `ConnectionError` + log, `get_connection`, kilit içi ikinci kontrol
   - kabul: uv run python -m coverage run --branch -m unittest tests.test_database && uv run python -m coverage report --include='src/database.py' --fail-under=95
   - bağımlı: #31
@@ -245,19 +248,19 @@ D1 → port
   - bağımlı: #1, #27
   - kanıt: kabul PASS; dizin/bozuk port `ConfigError`, havuz anahtarları filtrelendi, README `chmod 600`.
 - [x] #44 GUI meşgul koruması: `_on_search_click` / `_on_family_click` meşgulken hemen dönmeli, TC alanındaki `<Return>` (`src/gui.py:148`) de aynı korumaya girmeli, `_set_idle` yalnız son iş bitince çağrılmalı (şu an Enter ile ikinci iş kuyruğa giriyor, ilk iş bitince butonlar erken açılıyor)
-  - kabul: uv run python -c "from unittest import mock; from src.gui import DataProphetApp; b=mock.patch('src.gui.messagebox').start(); a=object.__new__(DataProphetApp); a.executor=mock.Mock(); a.status_var=mock.Mock(); a.search_button=mock.Mock(); a.family_button=mock.Mock(); a.family_entry=mock.Mock(); a.family_entry.get.return_value='12345678901'; a._set_busy(); a._on_family_click(); assert not a.executor.submit.called"
+  - kabul: uv run python -c "from unittest import mock; from src.gui import DataProphetApp; b=mock.patch('src.gui.messagebox').start(); a=object.__new__(DataProphetApp); a.executor=mock.Mock(); a.status_var=mock.Mock(); a.search_button=mock.Mock(); a.family_button=mock.Mock(); a.family_entry=mock.Mock(); a.family_entry.get.return_value='12345678901'; a._set_busy(); a._on_family_click(); assert not a.executor.submit.called"  # (eski Tk dönemi: Tk executor/messagebox)
   - bağımlı: #20
   - kanıt: kabul PASS; `_busy` kapısı + iş sayacı; `_set_idle()` `_busy` sıfırlıyor; `<Return>` aynı yolu kullanıyor; 3 yeni GUI testi.
 - [x] #45 #26'nın GUI kısmı: arama formuna satır sınırı (varsayılan 500.000) eklensin, `_run_search` `limit=` geçirsin; sınırsız seçilirse işten önce onay alınsın, red edilirse iş başlamasın (şu an 1.521.365 satır / 234 MB yazıldıktan sonra uyarı çıkıyor ve GUI hiç `limit` geçmiyor)
-  - kabul: uv run python -c "from unittest import mock; from src.gui import DataProphetApp; a=object.__new__(DataProphetApp); a.root=mock.Mock(); a.search_service=mock.Mock(); a.search_service.search.return_value=('f',1,0.0); a.status_var=mock.Mock(); a.search_button=mock.Mock(); a.family_button=mock.Mock(); a._run_search({}); assert a.search_service.search.call_args.kwargs.get('limit')==500_000, a.search_service.search.call_args" && uv run python -c "from unittest import mock; from src.gui import DataProphetApp; b=mock.patch('src.gui.messagebox').start(); b.askyesno.return_value=False; a=object.__new__(DataProphetApp); a.executor=mock.Mock(); a.status_var=mock.Mock(); a.search_button=mock.Mock(); a.family_button=mock.Mock(); a.search_entries={'SOYAD':mock.Mock()}; a.search_entries['SOYAD'].get.return_value='YILMAZ'; a._on_search_click(); assert not a.executor.submit.called"
+  - kabul: uv run python -c "from unittest import mock; from src.gui import DataProphetApp; a=object.__new__(DataProphetApp); a.root=mock.Mock(); a.search_service=mock.Mock(); a.search_service.search.return_value=('f',1,0.0); a.status_var=mock.Mock(); a.search_button=mock.Mock(); a.family_button=mock.Mock(); a._run_search({}); assert a.search_service.search.call_args.kwargs.get('limit')==500_000, a.search_service.search.call_args" && uv run python -c "from unittest import mock; from src.gui import DataProphetApp; b=mock.patch('src.gui.messagebox').start(); b.askyesno.return_value=False; a=object.__new__(DataProphetApp); a.executor=mock.Mock(); a.status_var=mock.Mock(); a.search_button=mock.Mock(); a.family_button=mock.Mock(); a.search_entries={'SOYAD':mock.Mock()}; a.search_entries['SOYAD'].get.return_value='YILMAZ'; a._on_search_click(); assert not a.executor.submit.called"  # (eski Tk dönemi: Tk executor/messagebox)
   - bağımlı: #26
-  - kanıt: iki kabul PASS (tam metin `todo.md`'deki komutlar); alan `500.000`, `askyesno=False` ise submit yok; negatif/0 sınırsız sayılır.
+  - kanıt: iki kabul PASS (tam metin `todo.md`'deki komutlar); alan `500.000`, `askyesno=False` ise submit yok; negatif/0 sınırsız sayılır. (eski Tk dönemi)
 - [x] #46 GUI geri bildirimi: başarı modalında üretilen CSV yolunu göster (`index/search_<ts>.csv`), hata modalında `QueryError` içindeki `Sorgu:` metnini gizle ve kısa kullanıcı mesajı ver (şu an yol hiç görünmüyor, ham `SELECT ... FROM 109m` modalda basılıyor)
-  - kabul: uv run python -c "from unittest import mock; from src.services.base import QueryError; from src.gui import DataProphetApp; b=mock.patch('src.gui.messagebox').start(); a=object.__new__(DataProphetApp); a.root=mock.Mock(); a.search_service=mock.Mock(); a.search_service.search.return_value=('index/arama.csv',1,0.5); a.status_var=mock.Mock(); a.search_button=mock.Mock(); a.family_button=mock.Mock(); a._run_search({}); a.root.after.call_args_list[0].args[1](); assert 'index/arama.csv' in b.showinfo.call_args.args[1]; n=len(a.root.after.call_args_list); b.showerror.reset_mock(); a.search_service.search.side_effect=QueryError('x\nSorgu: SELECT TC FROM 109m'); a._run_search({}); a.root.after.call_args_list[n].args[1](); assert 'Sorgu:' not in b.showerror.call_args.args[1], b.showerror.call_args"
+  - kabul: uv run python -c "from unittest import mock; from src.services.base import QueryError; from src.gui import DataProphetApp; b=mock.patch('src.gui.messagebox').start(); a=object.__new__(DataProphetApp); a.root=mock.Mock(); a.search_service=mock.Mock(); a.search_service.search.return_value=('index/arama.csv',1,0.5); a.status_var=mock.Mock(); a.search_button=mock.Mock(); a.family_button=mock.Mock(); a._run_search({}); a.root.after.call_args_list[0].args[1](); assert 'index/arama.csv' in b.showinfo.call_args.args[1]; n=len(a.root.after.call_args_list); b.showerror.reset_mock(); a.search_service.search.side_effect=QueryError('x\nSorgu: SELECT TC FROM 109m'); a._run_search({}); a.root.after.call_args_list[n].args[1](); assert 'Sorgu:' not in b.showerror.call_args.args[1], b.showerror.call_args"  # (eski Tk dönemi: Tk messagebox/root.after)
   - bağımlı: #2
   - kanıt: kabul PASS; modalda CSV yolu, `QueryError` mesajında `Sorgu:` yok; `TestGuiHardening.test_query_text_is_hidden_from_error_modal`.
-- [x] #47 GUI kapatma güvenliği: worker `destroy()` sonrası `after()` çağırmasın, `destroy()` executor'ı `wait=True` ile kapatsın, `DatabaseProvider.closeall()` havuzları kapatsın (şu an 4 bölüm × 10 bağlantı açık kalıyor, `read_timeout=600` süreci 10 dakika yaşatıyor)
-  - kabul: uv run python -c "from unittest import mock; from src.gui import DataProphetApp; a=object.__new__(DataProphetApp); a.root=mock.Mock(); a._closed=True; a.search_service=mock.Mock(); a.search_service.search.return_value=('f',1,0.0); a._run_search({}); assert a.root.after.call_count==0, a.root.after.call_count; a.executor=mock.Mock(); a.destroy(); assert a.executor.shutdown.call_args.kwargs.get('wait') is True"
+- [x] #47 GUI kapatma güvenliği: worker `destroy()` sonrası `after()` çağırmasın, `destroy()` executor'ı `wait=True` ile kapatsın, `DatabaseProvider.closeall()` havuzları kapatsın (şu an 4 bölüm × 10 bağlantı açık kalıyor, `read_timeout=600` süreci 10 dakika yaşatıyor) (eski Tk dönemi; güncel karşılığı `_closed` + `app.on_shutdown`, executor yok)
+  - kabul: uv run python -c "from unittest import mock; from src.gui import DataProphetApp; a=object.__new__(DataProphetApp); a.root=mock.Mock(); a._closed=True; a.search_service=mock.Mock(); a.search_service.search.return_value=('f',1,0.0); a._run_search({}); assert a.root.after.call_count==0, a.root.after.call_count; a.executor=mock.Mock(); a.destroy(); assert a.executor.shutdown.call_args.kwargs.get('wait') is True"  # (eski Tk dönemi: Tk executor/root.after)
   - bağımlı: #20, #27
   - kanıt: kabul PASS; `_closed` kapalıyken `after()` yok, `shutdown(wait=True)`, `DatabaseProvider.closeall()`.
 - [x] #48 `unique_path` TOCTOU: boş ad ayırma `os.open(O_CREAT|O_EXCL)` ile atomik olsun; 8 eşzamanlı çağrı 8 farklı ad almalı (şu an hepsi `x.csv` dönüyor, eşzamanlı aile ağacı işleri aynı dosyayı ezıyor)
@@ -319,9 +322,9 @@ D1 → port
 
 ## #55 — 101 uygulaması NiceGUI'ye geçirildi (D1 geri alındı)
 
-- [x] #55 `src/old101.py` (578 satırlık Tk kodu) kaldırıldı; yerine `src/old101/service.py`, `src/old101/ui.py`, `src/old101/__init__.py` eklendi. İki uygulama da NiceGUI: 8080 / 8081.
+- [x] #55 `src/old101.py` (578 satırlık Tk kodu) kaldırıldı; yerine `src/old101/service.py`, `src/old101/ui.py`, `src/old101/__init__.py` eklendi. İki uygulama da NiceGUI: 8080 / 8081. (eski Tk dönemi)
 - kabul: `test ! -e src/old101.py && test -f src/old101/ui.py && grep -q 'old101 = "src.old101:main"' pyproject.toml`
-- kanıt: kabul PASS; console script korundu, `tkinter` hiç import edilmiyor (subprocess testi).
+- kanıt: kabul PASS; console script korundu, `tkinter` hiç import edilmiyor (subprocess testi) (eski Tk dönemi terimi; güncel durum: NiceGUI, tkinter import edilmez)
 - [x] #55b `OLD101` yapılandırma bölümü eklendi (`database = 101m`), `DATABASE` fallback olarak kaldı; README/AGENTS/coverage kapsamı güncellendi.
 - kabul: `grep -q '^\[OLD101\]' src/config.ini.example && grep -q 'src/old101/ui.py' pyproject.toml`
 - kanıt: kabul PASS.
@@ -391,3 +394,20 @@ D1 → port
 
 - kanıt (check'ler): `uv run ruff check .` All checks passed; `uv run ruff format --check .` 31 dosya temiz; `uv run ty check src` All checks passed; `uv run python -m unittest discover -s tests -t .` 292 test OK (2 canlı DB atlandı); `coverage report --fail-under=90` TOPLAM %99 (1009 stmt, 266 dal); `uv run python scripts/mutation.py` TOPLAM %92.9 (573/617), `eşik: 85.0% — GEÇTİ`.
   - kanıt (review): `DryRefactorReview` üç bulgu + iki stil notu düzeltildi: `family.py` mutasyon eşlemesi geri eklendi; `.meta.txt` `sure` ve dönen `duration` tek ölçümden geliyor (`TestSearchOutput.test_duration_is_end_minus_start` meta değerini de doğruluyor); 101 boş-GSM testi imzasız store yerine cursor destekli `GsmStore` kullanıyor; `limit_entry.classes("w-48")` korundu; gereksiz `if str(path.parent)` kaldırıldı.
+
+## Round 55+ — doğruluk/kullanılabilirlik
+
+#55–#66 tamamlandı; yeni maddeler #67'den devam eder (#55b/#55c/#55d dâhil). Tamamlanan maddeler `- kanıt:` alır; açık maddeler işaretlenmez.
+
+- [x] #67 Dokümantasyon sapması CI kapısı: README'deki giriş noktaları/portlar `pyproject.toml` ile, Tk dönemi kalıntılarının her biri "eski Tk dönemi" etiketiyle doğrulansın
+  - kabul: test -f scripts/docs_check.py && grep -q 'docs_check' .github/workflows/ci.yml && uv run python scripts/docs_check.py
+  - bağımlı: #54, #55d
+  - kanıt: kabul exit=0; `uv run python scripts/docs_check.py` → `docs_check: OK (giriş noktaları/portlar, eski Tk dönemi etiketleri)`; `.github/workflows/ci.yml` içinde `Dokümantasyon sapması` adımı var; `uv run python -m unittest tests.test_docs_check` → 13 test OK.
+- [x] #68 Klavye ipucu ve Enter ile arama: arama formundaki input'lardan Enter ile arama başlatılır, arama ve aile sekmelerinde görünür klavye ipucu gösterilir
+  - kabul: uv run python -c "from pathlib import Path; s=Path('src/gui.py').read_text(); assert s.count('keydown.enter')>=2 and 'Enter' in s"
+  - bağımlı: #55d, #58
+  - kanıt: kabul exit=0. Birleşik doğrulama: `uv run python -m unittest discover -s tests -t .` → 331 test OK (2 canlı DB atlandı); `coverage report --fail-under=90` TOPLAM %99 (1059 stmt, 280 dal); `uv run python scripts/mutation.py --threshold 85` TOPLAM %93.0 (574 öldürülen / 43 hayatta, eşik 85 — GEÇTİ); `uv run ruff check .`, `uv run ruff format --check .` (33 dosya), `uv run ty check src`, `uv run python scripts/docs_check.py` hepsi exit=0.
+- [x] #69 old101 aramasında geniş tarama/sınırsız koruması: kriterde `%` veya satır sınırı yoksa `Geniş Tarama` onayı sorulur; servis isteğe bağlı satır sınırı uygular
+  - kabul: uv run python -c "from pathlib import Path; s=Path('src/old101/ui.py').read_text(); assert 'Geniş Tarama' in s and 'Satır sınırı' in s"
+  - bağımlı: #55c, #64
+  - kanıt: kabul exit=0. Aynı birleşik tur: 331 test OK (2 skip), kapsam TOPLAM %99 (1059 stmt, 280 dal), mutasyon TOPLAM %93.0 (574/617, eşik 85 — GEÇTİ); `uv run ruff check .`, `uv run ruff format --check .` (33 dosya), `uv run ty check src`, `uv run python scripts/docs_check.py` exit=0.

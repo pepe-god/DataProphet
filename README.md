@@ -8,17 +8,22 @@ NiceGUI tabanlı, tarayıcıda çalışan kişisel veri yönetim sistemi. MySQL/
 - Modern tarayıcı — NiceGUI arayüzü yerel HTTP sunucusunda açılır
 - MariaDB/MySQL erişimi — veritabanları: `109m` (nüfus kayıtları), `101m` (101 uygulaması), `140gsm`, `adresv2`
 
-## Çalıştırma
+## İlk kullanım
 
 ```bash
 uv sync
 cp src/config.ini.example src/config.ini   # zorunlu: bağlantı bilgilerini doldur
-chmod 600 src/config.ini                  # PII/şifre dosyası yalnız sahibine açık
-uv run data       # ana uygulama: http://localhost:8080 (tarayıcı otomatik açılır)
-uv run old101     # 101 uygulaması: http://localhost:8081 (NiceGUI)
+chmod 600 src/config.ini                  # şifre/PII dosyası yalnız sahibine açık
+uv run data                               # ana uygulama
 ```
 
-`uv run data` NiceGUI sunucusunu 8080, `uv run old101` ise 8081 portunda başlatır; tarayıcı açılmazsa `http://localhost:8080` / `http://localhost:8081` adreslerine gidilebilir. Varsayılan bağlama `127.0.0.1` ile sınırlıdır; uzak erişim için `run(host=...)` açıkça verilmelidir. Portu değiştirmek için `DataProphetApp().run(port=...)` veya `Old101App().run(port=...)` kullanın.
+Tarayıcı otomatik açılmazsa `http://localhost:8080` adresine gidin.
+
+1. "Gelişmiş Arama" sekmesinde en az bir kriter girin; "Satır sınırı" varsayılan `500.000`.
+2. "ARAMAYI BAŞLAT"a basın; `%` veya sınırsız arama için gelen onayı okuyun.
+3. Sonucu bildirimdeki `Dosya:` satırından okuyun; burada proje köküne göre tam yol yazılır (`…/index/search_<zaman>.csv`). Kayıt sayısı ve süre de bildirimde.
+
+`uv run old101` 101 uygulamasını `http://localhost:8081` portunda başlatır. Her iki uygulama varsayılan olarak `127.0.0.1`'e bağlanır; uzak erişim için `run(host=...)` açıkça verilmelidir. Port değiştirmek için `DataProphetApp().run(port=...)` / `Old101App().run(port=...)` kullanın.
 
 `src/config.ini` git'e girmez; beş bölüm (`DATABASE`, `FULLDATA`, `GSMDATA`, `ADRESSDATA`, `OLD101`) aynı sunucuyu farklı veritabanlarıyla gösterir. `OLD101` bölümü `101m`'ye işaret eder (yoksa `DATABASE` kullanılır); örnek dosya `port = 3307`, `charset = utf8mb4`, `connect_timeout = 10` ve `read_timeout = 600` ile gelir. Dosya izni `0600` olmalı (`chmod 600 src/config.ini`).
 
@@ -42,7 +47,13 @@ Aramalar ve aile ağaçları proje kökündeki `index/` dizinine yazılır (`src
 - `index/<AD>_<SOYAD>.csv` — aile ağacı; çakışmada `_2`, `_3` soneki
 - `index/*.meta.txt` — CSV'ye karışmayan metadata
 
-Dosyalar `0600`, `index/` dizini `0700` izinleriyle yazılır. CSV hücreleri metin-güvenlidir: `=`, `+`, `-`, `@` ile başlayan değerler `'` öneki alır (Excel/Sheets formül çalıştırmasın). CSV'yi başka bir sisteme aktarırken bu öneki kırpın.
+## Sınırlar / sık yapılan hatalar
+
+- **Yerel MariaDB:** örnek config `port = 3307` kullanır; `scripts/mariadb-local.sh start` aynı portu açar. Sistem servisi yerine bu betiği kullanın; `MARIADB_PORT` / `MARIADB_DATADIR` geçersiz kılar.
+- **`%` wildcard:** kriterde `%` varsa `LIKE` ile tam tablo taranır (`EXPLAIN type=ALL`, ~108M satır). GUI "Geniş Tarama" onayı gösterir; onaylanmadan iş başlamaz.
+- **"Satır sınırı":** varsayılan `500.000`; boş, `0`/negatif, `sınırsız` veya `unlimited` değeri `LIMIT` kullanmamasına yol açar. GUI "Sınırsız Arama" onayı sorar; 100M+ kayıt ve yüzlerce MB CSV üretilebilir. 500.000 ve üzeri sonuçta bildirimde büyük sonuç uyarısı görünür.
+- **CSV formül öneki:** `=`, `+`, `-`, `@` ile başlayan hücreler `'` önekiyle yazılır. Başka bir sisteme aktarırken bu öneki kırpın.
+- **Dosya izinleri:** CSV, `.meta.txt` ve `src/config.ini` `0600`; `index/` dizini `0700`.
 
 ## Geliştirme
 
@@ -50,6 +61,7 @@ Dosyalar `0600`, `index/` dizini `0700` izinleriyle yazılır. CSV hücreleri me
 uv run ruff check .            # lint (E,F,I,UP,B,SIM)
 uv run ruff format --check .   # biçim
 uv run ty check src            # tip denetimi
+uv run python scripts/docs_check.py   # README/todo sapma kontrolü
 uv run python -m unittest discover -s tests -t .
 
 # Kapsam (UI/giriş modülleri hariç, dal kapsamı, eşik %90)

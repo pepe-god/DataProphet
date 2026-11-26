@@ -1,10 +1,14 @@
+import re
+import secrets
 from collections.abc import Awaitable, Callable
 from typing import Literal, Protocol
+from weakref import WeakSet
 
 from nicegui import app, run, ui
 from nicegui.elements.button import Button
 from nicegui.elements.input import Input
 from nicegui.elements.label import Label
+from nicegui.elements.link import Link
 
 from .database import DatabaseProvider
 from .models import SEARCH_FIELDS_MAP
@@ -15,6 +19,8 @@ from .utils import is_valid_tc
 
 STATUS_READY = "Hazır"
 DEFAULT_RESULT_LIMIT = 500_000
+SEARCH_HINT = "İpucu: Kriter veya satır sınırı alanında Enter ile aramayı başlatın."
+FAMILY_HINT = "İpucu: TC alanında Enter ile soy ağacını çıkarın."
 
 IoRunner = Callable[..., Awaitable]
 NotifyLevel = Literal["positive", "negative", "warning", "info", "ongoing"]
@@ -125,9 +131,21 @@ class BaseApp:
         raise NotImplementedError
 
     def run(self, *, host: str = "127.0.0.1", port: int | None = None, show: bool = True) -> None:
-        app.on_shutdown(self.destroy)
+        clients: WeakSet[BaseApp] = WeakSet()
+
+        def shutdown() -> None:
+            for client in tuple(clients):
+                client.destroy()
+
+        def root() -> None:
+            client = self._new_client_app()
+            clients.add(client)
+            client.build()
+
+        app.on_shutdown(shutdown)
+
         ui.run(
-            root=lambda: self._new_client_app().build(),
+            root=root,
             host=host,
             port=port if port is not None else self.PORT,
             reload=False,
@@ -155,6 +173,8 @@ class DataProphetApp(BaseApp):
         self.search_service = search_service or SearchService()
         self.family_service_factory = family_service_factory or FamilyService
         self._confirming = False
+        self.result_link: Link | None = None
+        self._csv_urls: dict[str, str] = {}
 
     def build(self) -> None:
         """NiceGUI istemcisi için sayfayı kurar."""
@@ -172,18 +192,25 @@ class DataProphetApp(BaseApp):
                     self._build_family_tab()
 
             self.status_label = ui.label(STATUS_READY).classes("text-caption text-grey-7")
+            self.result_link = ui.link("CSV'yi aç", target="#").classes("text-primary")
+            self.result_link.set_visibility(False)
 
     def _build_search_tab(self) -> None:
         with ui.grid(columns=2).classes("w-full gap-4"):
             for label, field in SEARCH_FIELDS_MAP.items():
-                self.search_entries[field] = ui.input(label=f"{label}:").classes("w-full")
+                entry = ui.input(label=f"{label}:").classes("w-full")
+                entry.on("keydown.enter", self._on_search_click)
+                self.search_entries[field] = entry
 
         with ui.row().classes("w-full items-end gap-4"):
             self.limit_entry = ui.input("Satır sınırı:", value=str(DEFAULT_RESULT_LIMIT))
             self.limit_entry.classes("w-48")
+            self.limit_entry.on("keydown.enter", self._on_search_click)
             self.search_button = ui.button(
                 "ARAMAYI BAŞLAT", on_click=self._on_search_click, icon="search"
             )
+
+        ui.label(SEARCH_HINT).classes("text-caption text-grey-7")
 
     def _build_family_tab(self) -> None:
         with ui.column().classes("w-full items-center gap-4"):
@@ -192,6 +219,7 @@ class DataProphetApp(BaseApp):
             self.family_button = ui.button(
                 "SOY AĞACINI ÇIKAR", on_click=self._on_family_click, icon="account_tree"
             )
+        ui.label(FAMILY_HINT).classes("text-caption text-grey-7")
 
     def _requested_limit(self) -> int | None:
         """Alan yoksa veya sınırsız seçildiyse None döner."""
@@ -199,9 +227,20 @@ class DataProphetApp(BaseApp):
         raw = entry.value.strip() if entry is not None else ""
         if not raw or raw.lower() in {"sınırsız", "unlimited"}:
             return None
+        normalized = raw.translate(str.maketrans("", "", " \u00a0\u202f"))
+        if not re.fullmatch(r"[+-]?(?:\d{1,3}(?:\.\d{3})+|\d+)", normalized):
+            normalized = raw
+        else:
+            normalized = normalized.replace(".", "")
         try:
-            limit = int(raw)
+            limit = int(normalized)
         except ValueError:
+            fallback = f"{DEFAULT_RESULT_LIMIT:,}".replace(",", ".")
+            self._notify(
+                "warn",
+                "Geçersiz satır sınırı",
+                f"Satır sınırı sayı değil; {fallback} kayıt uygulanacak.",
+            )
             return DEFAULT_RESULT_LIMIT
         return limit if limit > 0 else None
 
@@ -216,6 +255,7 @@ class DataProphetApp(BaseApp):
                 if value:
                     conds[field] = value
             if not conds:
+                self._notify("warn", "Eksik kriter", "En az bir arama kriteri girin.")
                 return
             if any("%" in value for value in conds.values()) and not await self._dialogs.confirm(
                 "Geniş Tarama",
@@ -251,7 +291,12 @@ class DataProphetApp(BaseApp):
         self._active_jobs += 1
         await self._run_family(tc)
 
+    def _hide_csv_link(self) -> None:
+        if self.result_link is not None:
+            self.result_link.set_visibility(False)
+
     async def _run_search(self, conds: dict[str, str], limit: int | None = DEFAULT_RESULT_LIMIT):
+        self._hide_csv_link()
         try:
             path, count, duration = await self._io_runner(
                 self.search_service.search, conds, limit=limit
@@ -265,11 +310,32 @@ class DataProphetApp(BaseApp):
             if isinstance(exc, QueryError):
                 detail = detail.split("Sorgu:", 1)[0].strip() or "Sorgu hatası"
             self._notify("error", "Hata", f"Arama hatası: {detail}")
+        else:
+            self._offer_csv(path)
         finally:
             if self._finish_job() and not self._closed:
                 self._set_idle()
 
+    def _offer_csv(self, path: str) -> None:
+        """Başarılı aramanın CSV'sini tarayıcıda açılabilir bağlantı olarak sunar."""
+        if self._closed or self.result_link is None:
+            return
+        filename = path.rsplit("/", 1)[-1]
+        url = self._csv_urls.get(path)
+        if url is None:
+            url = app.add_static_file(
+                local_file=path,
+                url_path=f"/csv/{secrets.token_urlsafe(32)}/{filename}",
+                strict=False,
+                max_cache_age=0,
+            )
+            self._csv_urls[path] = url
+        self.result_link.set_text(f"CSV'yi aç: {filename}")
+        self.result_link.props["href"] = url
+        self.result_link.set_visibility(True)
+
     async def _run_family(self, tc: str) -> None:
+        self._hide_csv_link()
         try:
             result = await self._io_runner(self.family_service_factory().generate_tree, tc)
             self._notify("info", "Sonuç", result)

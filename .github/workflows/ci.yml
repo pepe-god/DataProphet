@@ -32,6 +32,8 @@ jobs:
         run: uv run ruff format --check .
       - name: Tip denetimi
         run: uv run ty check src
+      - name: Dokümantasyon sapması
+        run: uv run python scripts/docs_check.py
       - name: Testler ve kapsam
         run: |
           uv run python -m coverage run -m unittest discover -s tests -t .

@@ -1,3 +1,4 @@
+import asyncio
 import subprocess
 import sys
 import unittest
@@ -17,7 +18,7 @@ from src.old101.service import (
     Old101Service,
     read_config,
 )
-from src.old101.ui import STATUS_READY, Old101App
+from src.old101.ui import DEFAULT_RESULT_LIMIT, STATUS_READY, Old101App
 from src.services.gsm import GsmStore
 from src.utils import write_csv
 
@@ -365,13 +366,54 @@ class ServiceTestCase(unittest.TestCase):
         queries = [q for q, _ in self.db.connections[0].cursors[0].executed]
         self.assertTrue(any("LEFT(DOGUMTARIHI, 4) = %s" in q for q in queries))
         self.assertTrue(any("ANNEADI LIKE %s ESCAPE" in q for q in queries))
-        self.assertEqual(len([q for q in queries if "LIMIT %s OFFSET %s" in q]), 3)
+        self.assertEqual(len([q for q in queries if "LIMIT %s OFFSET %s" in q]), 2)
+
+    def test_search_honours_limit_with_bound_page_sizes(self):
+        self.db.search_rows = [person(f"200000000{i}", "Ali") for i in range(5)]
+        with patch.object(old_service, "PAGE_SIZE", 2):
+            path, count, duration = self.service.search({"Adı": "Ali"}, limit=3)
+        self.assertEqual(count, 3)
+        self.assertGreaterEqual(duration, 0)
+        text = Path(path).read_text(encoding="utf-8")
+        self.assertIn("Toplam Kayıt Sayısı,3", text)
+        pages = [
+            params[-2:]
+            for query, params in self.db.connections[0].cursors[0].executed
+            if "LIMIT %s OFFSET %s" in query
+        ]
+        self.assertEqual(pages, [(2, 0), (1, 2)])
+
+    def test_search_limit_larger_than_rows_stops_on_short_batch(self):
+        self.db.search_rows = [person(f"200000000{i}", "Ali") for i in range(3)]
+        with patch.object(old_service, "PAGE_SIZE", 2):
+            path, count, _ = self.service.search({"Adı": "Ali"}, limit=10)
+        pages = [
+            params[-2:]
+            for query, params in self.db.connections[0].cursors[0].executed
+            if "LIMIT %s OFFSET %s" in query
+        ]
+        self.assertEqual(pages, [(2, 0), (2, 2)])
+        self.assertEqual(count, 3)
+        text = Path(path).read_text(encoding="utf-8")
+        self.assertIn("Toplam Kayıt Sayısı,3", text)
+
+    def test_search_limit_exact_multiple_uses_full_pages(self):
+        self.db.search_rows = [person(f"200000000{i}", "Ali") for i in range(4)]
+        with patch.object(old_service, "PAGE_SIZE", 2):
+            _, count, _ = self.service.search({"Adı": "Ali"}, limit=4)
+        pages = [
+            params[-2:]
+            for query, params in self.db.connections[0].cursors[0].executed
+            if "LIMIT %s OFFSET %s" in query
+        ]
+        self.assertEqual(pages, [(2, 0), (2, 2)])
+        self.assertEqual(count, 4)
 
     def test_search_removes_partial_file_on_query_error(self):
         self.db.search_rows = [person(f"2000000000{i}", "Ali") for i in range(4)]
         conn = FakeConnection(self.db)
         cursor = FakeCursor(self.db)
-        cursor.fail_on_call = 2
+        cursor.fail_on_call = 1
         conn.cursors.append(cursor)
         conn.cursor = Mock(return_value=cursor)
         self.db.connect = Mock(return_value=conn)
@@ -411,11 +453,14 @@ class ServiceTestCase(unittest.TestCase):
 
 
 class FakeDialogs:
-    def __init__(self):
+    def __init__(self, *, confirm_result: bool = True):
         self.messages: list[tuple[str, str, str]] = []
+        self.confirm_result = confirm_result
+        self.confirmations: list[tuple[str, str]] = []
 
     async def confirm(self, title, message):
-        return True
+        self.confirmations.append((title, message))
+        return self.confirm_result
 
     def info(self, title, message):
         self.messages.append(("info", title, message))
@@ -432,8 +477,8 @@ async def inline_io(callback, *args, **kwargs):
 
 
 class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
-    def make_app(self, *, service=None):
-        self.dialogs = FakeDialogs()
+    def make_app(self, *, service=None, dialogs=None):
+        self.dialogs = dialogs or FakeDialogs()
         self.service = service or Mock(
             family_tree=Mock(return_value=("Kaydedildi: /tmp/a.csv", 2)),
             search=Mock(return_value=("/tmp/o.csv", 3, 1.5)),
@@ -449,6 +494,7 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIn("TC", SEARCH_FIELDS)
         app = self.make_app()
         self.assertEqual(set(app.search_entries), set(SEARCH_FIELDS))
+        self.assertEqual(app.limit_entry.value, str(DEFAULT_RESULT_LIMIT))
         self.assertEqual(app.status_label.text, STATUS_READY)
         self.assertTrue(app.search_button.enabled)
         self.assertTrue(app.family_button.enabled)
@@ -473,15 +519,117 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(app.status_label.text, STATUS_READY)
         self.assertTrue(app.family_button.enabled)
 
-    async def test_search_submits_filled_criteria_only(self):
+    async def test_search_submits_filled_criteria_without_confirmation(self):
         app = self.make_app()
         app.search_entries["Adı"].value = "  Ali  "
         app.search_entries["Soyadı"].value = "   "
         await app._on_search_click()
-        self.service.search.assert_called_once_with({"Adı": "  Ali  "})
+        self.service.search.assert_called_once_with({"Adı": "  Ali  "}, limit=DEFAULT_RESULT_LIMIT)
+        self.assertEqual(self.dialogs.confirmations, [])
         self.assertIn("3", self.dialogs.messages[-1][2])
         self.assertIn("1.50s", self.dialogs.messages[-1][2])
         self.assertFalse(app._busy)
+
+    async def test_wildcard_confirmation_cancel_does_no_work(self):
+        dialogs = FakeDialogs(confirm_result=False)
+        app = self.make_app(dialogs=dialogs)
+        app.search_entries["Adı"].value = "%ali%"
+        await app._on_search_click()
+        self.assertEqual([c[0] for c in dialogs.confirmations], ["Geniş Tarama"])
+        self.service.search.assert_not_called()
+        self.assertFalse(app._busy)
+        self.assertEqual(app._active_jobs, 0)
+        self.assertFalse(app._confirming)
+
+    async def test_wildcard_confirmation_accept_runs_once(self):
+        app = self.make_app()
+        app.search_entries["Adı"].value = "%ali%"
+        await app._on_search_click()
+        self.assertEqual([c[0] for c in self.dialogs.confirmations], ["Geniş Tarama"])
+        self.service.search.assert_called_once_with({"Adı": "%ali%"}, limit=DEFAULT_RESULT_LIMIT)
+
+    async def test_invalid_limit_asks_confirmation_and_runs_unlimited(self):
+        app = self.make_app()
+        app.search_entries["Adı"].value = "Ali"
+        app.limit_entry.value = "abc"
+        await app._on_search_click()
+        self.assertEqual([c[0] for c in self.dialogs.confirmations], ["Geniş Tarama"])
+        self.service.search.assert_called_once_with({"Adı": "Ali"}, limit=None)
+
+    async def test_unlimited_keyword_asks_confirmation(self):
+        app = self.make_app()
+        app.search_entries["Adı"].value = "Ali"
+        app.limit_entry.value = "sınırsız"
+        await app._on_search_click()
+        self.assertEqual([c[0] for c in self.dialogs.confirmations], ["Geniş Tarama"])
+        self.service.search.assert_called_once_with({"Adı": "Ali"}, limit=None)
+
+    async def test_enter_key_binds_search_inputs(self):
+        app = self.make_app()
+        app.search_entries["Adı"].value = "Ali"
+        for label, entry in app.search_entries.items():
+            handlers = [
+                listener.handler
+                for listener in entry._event_listeners.values()
+                if listener.type == "keydown.enter"
+            ]
+            self.assertEqual(len(handlers), 1, label)
+            self.assertEqual(handlers[0], app._on_search_click)
+        handlers = [
+            listener.handler
+            for listener in app.limit_entry._event_listeners.values()
+            if listener.type == "keydown.enter"
+        ]
+        self.assertEqual(len(handlers), 1)
+        self.assertEqual(handlers[0], app._on_search_click)
+        await handlers[0]()
+        self.service.search.assert_called_once_with({"Adı": "Ali"}, limit=DEFAULT_RESULT_LIMIT)
+
+    async def test_concurrent_search_clicks_confirm_once(self):
+        class BlockingDialogs(FakeDialogs):
+            def __init__(self):
+                super().__init__()
+                self.entered = asyncio.Event()
+                self.release = asyncio.Event()
+
+            async def confirm(self, title, message):
+                self.confirmations.append((title, message))
+                self.entered.set()
+                await self.release.wait()
+                return self.confirm_result
+
+        dialogs = BlockingDialogs()
+        app = self.make_app(dialogs=dialogs)
+        app.search_entries["Adı"].value = "%ali%"
+        first = asyncio.create_task(app._on_search_click())
+        await dialogs.entered.wait()
+        second = asyncio.create_task(app._on_search_click())
+        for _ in range(2):
+            await asyncio.sleep(0)
+        self.assertEqual(len(dialogs.confirmations), 1)
+        dialogs.release.set()
+        await first
+        await second
+        self.assertEqual(len(dialogs.confirmations), 1)
+        self.service.search.assert_called_once_with({"Adı": "%ali%"}, limit=DEFAULT_RESULT_LIMIT)
+        self.assertFalse(app._busy)
+        self.assertEqual(app._active_jobs, 0)
+
+    async def test_busy_after_confirm_warns(self):
+        app = self.make_app()
+        app.search_entries["Adı"].value = "%ali%"
+
+        async def confirm_and_busy(_title, _message):
+            app._set_busy()
+            return True
+
+        app._dialogs.confirm = confirm_and_busy
+        await app._on_search_click()
+        self.assertEqual(
+            self.dialogs.messages[-1],
+            ("warn", "Uyarı", "Başka bir iş sürerken arama başlatılamadı."),
+        )
+        self.service.search.assert_not_called()
 
     async def test_busy_click_is_ignored(self):
         app = self.make_app()
@@ -525,28 +673,33 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
             patch("src.gui.ui.run") as ui_run,
         ):
             app.run(port=9090, show=False)
-        on_shutdown.assert_called_once_with(app.destroy)
-        kwargs = ui_run.call_args.kwargs
-        self.assertTrue(callable(kwargs["root"]))
-        self.assertEqual(
-            (kwargs["host"], kwargs["port"], kwargs["show"], kwargs["reload"]),
-            ("127.0.0.1", 9090, False, False),
-        )
-        created: list[tuple[Mock, dict]] = []
+            on_shutdown.assert_called_once()
+            kwargs = ui_run.call_args.kwargs
+            self.assertTrue(callable(kwargs["root"]))
+            self.assertEqual(
+                (kwargs["host"], kwargs["port"], kwargs["show"], kwargs["reload"]),
+                ("127.0.0.1", 9090, False, False),
+            )
+            created: list[tuple[Mock, dict]] = []
 
-        def factory(**values):
-            client_app = Mock()
-            client_app.build = Mock(return_value=None)
-            created.append((client_app, values))
-            return client_app
+            def factory(**values):
+                client_app = Mock()
+                client_app.build = Mock(return_value=None)
+                created.append((client_app, values))
+                return client_app
 
-        with patch("src.old101.ui.Old101App", side_effect=factory):
-            kwargs["root"]()
-            kwargs["root"]()
-        self.assertEqual(len(created), 2)
-        self.assertIsNot(created[0][0], created[1][0])
-        self.assertIs(created[0][1]["service"], app.service)
-        self.assertIs(created[0][1]["dialogs"], app._dialogs)
+            with patch("src.old101.ui.Old101App", side_effect=factory):
+                kwargs["root"]()
+                kwargs["root"]()
+            self.assertEqual(on_shutdown.call_count, 1)
+            shutdown = on_shutdown.call_args.args[0]
+            shutdown()
+            for client, _ in created:
+                client.destroy.assert_called_once_with()
+            self.assertEqual(len(created), 2)
+            self.assertIsNot(created[0][0], created[1][0])
+            self.assertIs(created[0][1]["service"], app.service)
+            self.assertIs(created[0][1]["dialogs"], app._dialogs)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent

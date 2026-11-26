@@ -248,8 +248,8 @@ class Old101Service:
         write_csv(path, CSV_HEADER_TREE, rows)
         return f"Kaydedildi: {path}", len(rows)
 
-    def search(self, criteria: dict[str, str]) -> tuple[str, int, float]:
-        """Kriterleri 101m'de arar, sonucu CSV'ye yazar; (yol, sayı, süre) döner."""
+    def search(self, criteria: dict[str, str], limit: int | None = None) -> tuple[str, int, float]:
+        """Kriterleri 101m'de arar, sonucu CSV'ye yazar; isteğe bağlı satır sınırı uygular."""
         conds: dict[str, str] = {}
         for label, value in criteria.items():
             field = SEARCH_FIELDS.get(label)
@@ -276,18 +276,21 @@ class Old101Service:
                 def rows():
                     nonlocal count
                     offset = 0
-                    while True:
+                    while limit is None or offset < limit:
+                        page_size = PAGE_SIZE if limit is None else min(PAGE_SIZE, limit - offset)
                         batch = self._rows(
                             cursor,
                             f"{query} LIMIT %s OFFSET %s",
-                            (*params, PAGE_SIZE, offset),
+                            (*params, page_size, offset),
                         )
                         if not batch:
                             break
                         for row in batch:
                             yield [csv_cell(row.get(field, "")) for field in FIELDS]
                             count += 1
-                        offset += PAGE_SIZE
+                        offset += len(batch)
+                        if len(batch) < page_size:
+                            break
                     yield []
                     yield [
                         "Arama Kriterleri",

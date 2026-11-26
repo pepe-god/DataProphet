@@ -3,9 +3,17 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from nicegui.client import Client
+from nicegui.elements.label import Label
 from nicegui.page import page
 
-from src.gui import DEFAULT_RESULT_LIMIT, STATUS_READY, BrowserDialogs, DataProphetApp
+from src.gui import (
+    DEFAULT_RESULT_LIMIT,
+    FAMILY_HINT,
+    SEARCH_HINT,
+    STATUS_READY,
+    BrowserDialogs,
+    DataProphetApp,
+)
 from src.models import SEARCH_FIELDS_MAP
 from src.services.base import QueryError
 
@@ -48,6 +56,19 @@ class BlockingDialogs(FakeDialogs):
 
 async def inline_io(callback, *args, **kwargs):
     return callback(*args, **kwargs)
+
+
+async def press_enter(element):
+    listeners = [
+        listener
+        for listener in element._event_listeners.values()
+        if listener.type == "keydown.enter"
+    ]
+    if len(listeners) != 1:
+        raise AssertionError(f"expected one keydown.enter listener, got {len(listeners)}")
+    result = listeners[0].handler()
+    if asyncio.iscoroutine(result):
+        await result
 
 
 class GuiTestCase(unittest.IsolatedAsyncioTestCase):
@@ -96,6 +117,46 @@ class TestGuiBuild(GuiTestCase):
         app.limit_entry.value = "0"
         self.assertIsNone(app._requested_limit())
 
+    async def test_valid_limit_values_do_not_warn(self):
+        app = self.make_app()
+        for value in ("", "1000", "sınırsız", "unlimited", "0", "-5"):
+            app.limit_entry.value = value
+            app._requested_limit()
+        self.assertEqual(self.dialogs.messages, [])
+
+    async def test_turkish_limit_separators_normalize(self):
+        app = self.make_app()
+        for raw, expected in (
+            ("1.000", 1000),
+            ("1.000.000", 1_000_000),
+            ("1 000", 1000),
+            ("1\u00a0000", 1000),
+        ):
+            app.limit_entry.value = raw
+            self.assertEqual(app._requested_limit(), expected)
+        self.assertEqual(self.dialogs.messages, [])
+
+    async def test_decimal_like_limit_still_warns(self):
+        app = self.make_app()
+        app.limit_entry.value = "1.5"
+        self.assertEqual(app._requested_limit(), DEFAULT_RESULT_LIMIT)
+        self.assertEqual(self.dialogs.messages[0][:2], ("warn", "Geçersiz satır sınırı"))
+
+    async def test_csv_link_starts_hidden(self):
+        app = self.make_app()
+        self.assertIsNotNone(app.result_link)
+        self.assertFalse(app.result_link.visible)
+
+    async def test_keyboard_hints_rendered(self):
+        app = self.make_app()
+        labels = [
+            element.text
+            for element in app.search_button.client.elements.values()
+            if isinstance(element, Label)
+        ]
+        self.assertIn(SEARCH_HINT, labels)
+        self.assertIn(FAMILY_HINT, labels)
+
 
 class TestSearchClick(GuiTestCase):
     async def test_empty_values_do_not_submit(self):
@@ -104,6 +165,31 @@ class TestSearchClick(GuiTestCase):
         self.assertEqual(self.dialogs.confirmations, [])
         self.search_service.search.assert_not_called()
         self.assertFalse(app._busy)
+
+    async def test_empty_search_warns_without_submit(self):
+        app = self.make_app()
+        await app._on_search_click()
+        self.assertEqual(
+            self.dialogs.messages,
+            [("warn", "Eksik kriter", "En az bir arama kriteri girin.")],
+        )
+        self.assertEqual(self.dialogs.confirmations, [])
+        self.search_service.search.assert_not_called()
+        self.assertFalse(app._busy)
+        self.assertEqual(app._active_jobs, 0)
+        self.assertFalse(app._confirming)
+
+    async def test_invalid_limit_warns_once_and_uses_default(self):
+        app = self.make_app()
+        app.limit_entry.value = "abc"
+        app.search_entries["AD"].value = "A"
+        await app._on_search_click()
+        self.search_service.search.assert_called_once_with({"AD": "A"}, limit=DEFAULT_RESULT_LIMIT)
+        warnings = [message for message in self.dialogs.messages if message[0] == "warn"]
+        self.assertEqual(len(warnings), 1)
+        self.assertEqual(warnings[0][1], "Geçersiz satır sınırı")
+        self.assertIn("500.000", warnings[0][2])
+        self.assertEqual(self.dialogs.confirmations, [])
 
     async def test_wildcard_needs_confirmation(self):
         app = self.make_app(answers=[False])
@@ -161,6 +247,62 @@ class TestSearchClick(GuiTestCase):
         await asyncio.gather(first, second)
         service.search.assert_called_once()
 
+    async def test_search_inputs_wire_enter_to_guarded_click(self):
+        app = self.make_app()
+        for entry in (*app.search_entries.values(), app.limit_entry):
+            listeners = [
+                listener
+                for listener in entry._event_listeners.values()
+                if listener.type == "keydown.enter"
+            ]
+            self.assertEqual(len(listeners), 1)
+            self.assertEqual(listeners[0].handler, app._on_search_click)
+
+        app.search_entries["AD"].value = "A"
+        await press_enter(app.search_entries["AD"])
+        self.search_service.search.assert_called_once_with({"AD": "A"}, limit=DEFAULT_RESULT_LIMIT)
+        app._busy = True
+        await press_enter(app.limit_entry)
+        self.search_service.search.assert_called_once()
+
+    async def test_enter_uses_confirmation_latch(self):
+        dialogs = BlockingDialogs()
+        service = Mock(search=Mock(return_value=("/tmp/out.csv", 1, 0.5)))
+        app = DataProphetApp(
+            search_service=service,
+            family_service_factory=lambda: Mock(),
+            io_runner=inline_io,
+            dialogs=dialogs,
+        )
+        with Client(page("/")):
+            app.build()
+        app.search_entries["AD"].value = "A%i"
+        first = asyncio.create_task(press_enter(app.search_entries["AD"]))
+        await dialogs.started.wait()
+        second = asyncio.create_task(press_enter(app.limit_entry))
+        await asyncio.sleep(0)
+        self.assertTrue(app._confirming)
+        dialogs.release.set()
+        await asyncio.gather(first, second)
+        service.search.assert_called_once()
+
+    async def test_enter_dispatches_through_nicegui_pipeline(self):
+        app = self.make_app()
+        entry = app.search_entries["AD"]
+        entry.value = "A"
+        listener_id = next(
+            key
+            for key, listener in entry._event_listeners.items()
+            if listener.type == "keydown.enter"
+        )
+        with patch("nicegui.core.loop", asyncio.get_running_loop()):
+            entry._handle_event({"listener_id": listener_id, "args": {}})
+        for _ in range(10):
+            if self.search_service.search.called:
+                break
+            await asyncio.sleep(0)
+        self.search_service.search.assert_called_once_with({"AD": "A"}, limit=DEFAULT_RESULT_LIMIT)
+
 
 class TestFamilyClick(GuiTestCase):
     async def test_invalid_tc_warns_and_does_not_submit(self):
@@ -178,6 +320,22 @@ class TestFamilyClick(GuiTestCase):
         self.family_service.generate_tree.assert_called_once_with(VALID_TC)
         self.assertEqual(self.dialogs.messages[-1], ("info", "Sonuç", "Kaydedildi: /tmp/a.csv"))
         self.assertFalse(app._busy)
+
+    async def test_family_enter_wires_guarded_click(self):
+        app = self.make_app()
+        listeners = [
+            listener
+            for listener in app.family_entry._event_listeners.values()
+            if listener.type == "keydown.enter"
+        ]
+        self.assertEqual(len(listeners), 1)
+        self.assertEqual(listeners[0].handler, app._on_family_click)
+        app.family_entry.value = f" {VALID_TC} "
+        await press_enter(app.family_entry)
+        self.family_service.generate_tree.assert_called_once_with(VALID_TC)
+        app._busy = True
+        await press_enter(app.family_entry)
+        self.family_service.generate_tree.assert_called_once()
 
 
 class TestRunSearch(GuiTestCase):
@@ -201,6 +359,57 @@ class TestRunSearch(GuiTestCase):
         app._active_jobs = 1
         await app._run_search({"AD": "A"})
         self.assertIn("Dikkat: büyük sonuç kümesi", self.dialogs.messages[-1][2])
+
+    async def test_success_offers_clickable_csv_link(self):
+        url = "/csv/token/out.csv"
+        with patch("src.gui.app.add_static_file", return_value=url) as add_static:
+            app = self.make_app()
+            app._active_jobs = 1
+            await app._run_search({"AD": "A"}, 10)
+        add_static.assert_called_once()
+        kwargs = add_static.call_args.kwargs
+        self.assertEqual(kwargs["local_file"], "/tmp/out.csv")
+        self.assertRegex(kwargs["url_path"], r"^/csv/[A-Za-z0-9_-]{43}/out\.csv$")
+        self.assertFalse(kwargs["strict"])
+        self.assertEqual(kwargs["max_cache_age"], 0)
+        link = app.result_link
+        self.assertTrue(link.visible)
+        self.assertEqual(link.props["href"], url)
+        self.assertIn("out.csv", link.text)
+        level, title, msg = self.dialogs.messages[-1]
+        self.assertEqual((level, title), ("info", "Tamamlandı"))
+        self.assertIn("Dosya: /tmp/out.csv", msg)
+
+    async def test_csv_link_failure_does_not_mask_success(self):
+        with patch("src.gui.app.add_static_file", side_effect=RuntimeError("route yok")):
+            app = self.make_app()
+            app._active_jobs = 1
+            with self.assertRaises(RuntimeError):
+                await app._run_search({"AD": "A"}, 10)
+        self.assertEqual(self.dialogs.messages[-1][:2], ("info", "Tamamlandı"))
+        self.assertFalse(any(message[0] == "error" for message in self.dialogs.messages))
+
+    async def test_error_does_not_offer_csv_link(self):
+        search = Mock(search=Mock(side_effect=RuntimeError("boom")))
+        with patch("src.gui.app.add_static_file") as add_static:
+            app = self.make_app(search=search)
+            app._active_jobs = 1
+            await app._run_search({"AD": "A"})
+        add_static.assert_not_called()
+        self.assertFalse(app.result_link.visible)
+        self.assertEqual(self.dialogs.messages[-1][0], "error")
+
+    async def test_failed_search_hides_previous_csv_link(self):
+        search = Mock(search=Mock(side_effect=[("/tmp/out.csv", 3, 1.5), RuntimeError("boom")]))
+        with patch("src.gui.app.add_static_file", return_value="/_nicegui/auto/static/tok/out.csv"):
+            app = self.make_app(search=search)
+            app._active_jobs = 1
+            await app._run_search({"AD": "A"})
+            self.assertTrue(app.result_link.visible)
+            app._active_jobs = 1
+            await app._run_search({"AD": "B"})
+        self.assertFalse(app.result_link.visible)
+        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Arama hatası: boom"))
 
     async def test_query_error_hides_sql_detail(self):
         self.search = Mock(search=Mock(side_effect=QueryError("Bağlantı yok\nSorgu: SECRET")))
@@ -234,6 +443,16 @@ class TestRunFamily(GuiTestCase):
         await app._run_family(VALID_TC)
         self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Soy ağacı hatası: yok"))
         self.assertFalse(app._busy)
+
+    async def test_family_run_hides_previous_csv_link(self):
+        with patch("src.gui.app.add_static_file", return_value="/csv/tok/out.csv"):
+            app = self.make_app()
+            app._active_jobs = 1
+            await app._run_search({"AD": "A"})
+            self.assertTrue(app.result_link.visible)
+            app._active_jobs = 1
+            await app._run_family(VALID_TC)
+        self.assertFalse(app.result_link.visible)
 
 
 class TestBusyIdle(GuiTestCase):
@@ -281,22 +500,35 @@ class TestLifecycle(GuiTestCase):
 
     async def test_closed_app_skips_ui_callbacks(self):
         app = self.make_app()
-        with patch("src.gui.DatabaseProvider.closeall"):
+        with (
+            patch("src.gui.DatabaseProvider.closeall"),
+            patch("src.gui.app.add_static_file") as add_static,
+        ):
             app.destroy()
-        app._active_jobs = 1
-        with patch.object(app, "_set_idle") as idle:
-            await app._run_search({"AD": "A"})
+            app._active_jobs = 1
+            with patch.object(app, "_set_idle") as idle:
+                await app._run_search({"AD": "A"})
         self.assertEqual(self.dialogs.messages, [])
         idle.assert_not_called()
+        add_static.assert_not_called()
+        self.assertFalse(app.result_link.visible)
 
     async def test_run_starts_server_and_registers_shutdown(self):
         app = self.make_app()
         with patch("src.gui.app.on_shutdown") as on_shutdown, patch("src.gui.ui.run") as ui_run:
             app.run(port=9000, show=False)
-        on_shutdown.assert_called_once_with(app.destroy)
+            on_shutdown.assert_called_once()
+            shutdown = on_shutdown.call_args.args[0]
+            kwargs = ui_run.call_args.kwargs
+            root = kwargs["root"]
+            self.assertTrue(callable(root))
+            client = Mock()
+            with patch.object(app, "_new_client_app", return_value=client):
+                root()
+            client.build.assert_called_once_with()
+            shutdown()
+        client.destroy.assert_called_once_with()
         ui_run.assert_called_once()
-        kwargs = ui_run.call_args.kwargs
-        self.assertTrue(callable(kwargs["root"]))
         self.assertEqual(
             (kwargs["host"], kwargs["port"], kwargs["show"], kwargs["reload"]),
             ("127.0.0.1", 9000, False, False),
@@ -304,9 +536,11 @@ class TestLifecycle(GuiTestCase):
 
     async def test_root_factory_creates_independent_controllers(self):
         app = self.make_app()
-        with patch("src.gui.ui.run") as ui_run:
+        with patch("src.gui.ui.run") as ui_run, patch("src.gui.app.on_shutdown") as shutdown:
             app.run(port=9000, show=False)
         root = ui_run.call_args.kwargs["root"]
+        shutdown.assert_called_once()
+        shutdown_handler = shutdown.call_args.args[0]
         created: list[tuple[Mock, dict]] = []
 
         def factory(**kwargs):
@@ -320,6 +554,9 @@ class TestLifecycle(GuiTestCase):
             root()
         self.assertEqual(len(created), 2)
         self.assertIsNot(created[0][0], created[1][0])
+        shutdown_handler()
+        for client_app, _ in created:
+            client_app.destroy.assert_called_once_with()
         self.assertIs(created[0][1]["search_service"], app.search_service)
         self.assertIs(created[0][1]["io_runner"], app._io_runner)
         self.assertIs(created[0][1]["dialogs"], app._dialogs)
