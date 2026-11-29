@@ -17,11 +17,7 @@ from src.services.base import (
     like_param,
     parent_criteria,
 )
-
-
-def _runtime(text: str) -> str:
-    """DB'den gelen gibi yeni bir str üretir; kimlik karşılaştırmasını yakalar."""
-    return "".join([text[:2], text[2:]])
+from tests import _runtime
 
 
 class _FakeCursor:
@@ -379,6 +375,23 @@ class TestBuildQueryCondition(unittest.TestCase):
     def test_plain_value_uses_equality(self):
         self.assertEqual(build_query_condition("SOYAD", "YILMAZ"), "SOYAD = %s")
 
+    def test_injected_field_is_rejected(self):
+        with self.assertRaises(ValueError):
+            build_query_condition("TC = %s OR 1=1 --", "x")
+
+    def test_malformed_fields_are_rejected(self):
+        for field in ("ad", "1AD", "AD-TC", "", "AD TC"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                build_query_condition(field, "x")
+
+    def test_all_declared_and_mapped_fields_are_accepted(self):
+        from src.models import DB_FIELDS_LIST
+        from src.old101.service import SEARCH_FIELDS
+
+        for field in (*DB_FIELDS_LIST, *SEARCH_FIELDS.values()):
+            with self.subTest(field=field):
+                self.assertEqual(build_query_condition(field, "x"), f"{field} = %s")
+
 
 class TestBuildParentCriteria(unittest.TestCase):
     def test_invalid_anne_tc_is_skipped(self):
@@ -495,6 +508,13 @@ class TestBuildConditions(unittest.TestCase):
             parent_criteria(person.ANNETC, person.BABATC, person.TC),
             build_parent_criteria(person),
         )
+
+    def test_build_conditions_without_whitelist_rejects_injected_field(self):
+        with self.assertRaises(ValueError):
+            build_conditions({"TC = %s OR 1=1 --": "x"})
+
+    def test_build_conditions_without_whitelist_accepts_valid_field(self):
+        self.assertEqual(build_conditions({"AD": "YILMAZ"}), (["AD = %s"], ["YILMAZ"]))
 
 
 if __name__ == "__main__":

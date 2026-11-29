@@ -3,7 +3,7 @@ import logging
 from ..models import DB_FIELDS_LIST, FAMILY_CSV_HEADER, Person
 from ..paths import INDEX_DIR, ensure_index_dir
 from ..utils import clean_address, in_clause, is_valid_tc, mask_tc, safe_filename, unique_path
-from .base import WHERE_PARENTS, BaseService, build_parent_criteria
+from .base import WHERE_PARENTS, BaseService, QueryError, build_parent_criteria
 from .gsm import GsmStore
 
 PERSON_SELECT = f"SELECT {', '.join(DB_FIELDS_LIST)} FROM `109m`"
@@ -31,22 +31,18 @@ class FamilyService(BaseService):
             )
             if not res:
                 return None
-
-            p = Person.from_dict(res[0])
+            row = res[0]
 
         addr_res = self.execute_query(
             "ADRESSDATA", "SELECT GUNCELADRES FROM adresv2 WHERE TC = %s", (tc,)
         )
-        p.GUNCELADRES = clean_address(addr_res[0]["GUNCELADRES"]) if addr_res else ""
-        p.GSM_LIST = self._fetch_gsm_numbers(tc)
-
-        self._person_cache[tc] = p
-        return p
+        address = addr_res[0]["GUNCELADRES"] if addr_res else ""
+        return self._materialize_one(row, address, self._fetch_gsm_numbers(tc))
 
     def _fetch_gsm_numbers(self, tc: str) -> list[str]:
         try:
             return self._gsm_store.for_tc(tc)
-        except Exception as e:
+        except QueryError as e:
             logging.warning(f"GSM verisi alınamadı ({mask_tc(tc)}): {e}")
             return []
 
@@ -62,6 +58,18 @@ class FamilyService(BaseService):
         uncached_tcs = [str(r["TC"]) for r in rows if str(r["TC"]) not in self._person_cache]
         addr_map, gsm_map = self._batch_fetch_details(uncached_tcs)
         return [self._resolve_person(r, addr_map, gsm_map) for r in rows]
+
+    def _materialize_one(self, row: dict, address: str, gsms: list[str]) -> Person:
+        """Tek satırı temiz adres ve GSM listesiyle nesneye çevirip önbelleğe alır."""
+        tc = str(row["TC"])
+        cached = self._person_cache.get(tc)
+        if cached is not None:
+            return cached
+        person = Person.from_dict(row)
+        person.GUNCELADRES = clean_address(address)
+        person.GSM_LIST = gsms
+        self._person_cache[tc] = person
+        return person
 
     def _log_gsm_info(self, person: Person):
         if person.GSM:
@@ -154,7 +162,11 @@ class FamilyService(BaseService):
         filename = unique_path(INDEX_DIR / f"{safe_filename(f'{main_p.AD}_{main_p.SOYAD}')}.csv")
         logging.info(f"Dosya kaydediliyor: {filename}")
         csv_rows = [r[1].to_csv_row(r[0]) for r in rows]
-        self.save_to_csv(str(filename), FAMILY_CSV_HEADER, csv_rows)
+        try:
+            self.save_to_csv(str(filename), FAMILY_CSV_HEADER, csv_rows)
+        except Exception:
+            filename.unlink(missing_ok=True)
+            raise
         logging.info(f"!!! İşlem Tamamlandı. Toplam {len(rows)} kayıt yazıldı.")
         return f"Kaydedildi: {filename}"
 
@@ -189,19 +201,13 @@ class FamilyService(BaseService):
         addr_map = {str(r["TC"]): r["GUNCELADRES"] for r in addr_res}
         try:
             gsm_map = self._gsm_store.for_tcs(tcs)
-        except Exception:
+        except QueryError:
             logging.warning("GSMDATA sorgusu başarısız; GSM numaraları atlandı")
         return addr_map, gsm_map
 
     def _resolve_person(self, row: dict, addr_map: dict, gsm_map: dict) -> Person:
         tc = str(row["TC"])
-        if tc in self._person_cache:
-            return self._person_cache[tc]
-        p = Person.from_dict(row)
-        p.GUNCELADRES = clean_address(addr_map.get(tc, "")) if tc in addr_map else ""
-        p.GSM_LIST = gsm_map.get(tc, [])
-        self._person_cache[tc] = p
-        return p
+        return self._materialize_one(row, addr_map.get(tc, ""), gsm_map.get(tc, []))
 
     def _add_siblings(self, person: Person) -> list[tuple[str, Person]]:
         entries: list[tuple[str, Person]] = []

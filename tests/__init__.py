@@ -8,6 +8,11 @@ TEST_MOTHER_TC = os.environ.get("DP_TEST_MOTHER_TC", "")
 TEST_SECOND_TC = os.environ.get("DP_TEST_SECOND_TC", "")
 
 
+def _runtime(text: str) -> str:
+    """DB'den gelen gibi yeni bir str üretir; kimlik karşılaştırmasını yakalar."""
+    return "".join([text[:2], text[2:]])
+
+
 @lru_cache(maxsize=1)
 def _db_up() -> bool:
     """Canlı MariaDB'ye bir kez bağlanmayı dener; sonucu modül yüklenirken önbellekler."""

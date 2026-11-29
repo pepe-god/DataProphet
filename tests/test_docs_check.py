@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -96,7 +98,7 @@ class TestDocsCheck(unittest.TestCase):
         )
 
     def test_labelled_legacy_term_passes(self):
-        _fixture(self.root, todo=TODO + "eski Tk dönemi: messagebox.showerror\n")
+        _fixture(self.root, **{"todo.md": TODO + "eski Tk dönemi: messagebox.showerror\n"})
         self.assertEqual(docs_check.check_legacy_labels(self.root), [])
 
     def test_global_warning_block_covers_terms(self):
@@ -157,6 +159,58 @@ class TestDocsCheck(unittest.TestCase):
         _fixture(self.root, **{"src/old101/__init__.py": '__all__ = ["main"]\n'})
         errors = docs_check.check_entry_points(self.root)
         self.assertTrue(any("__init__.py" in e for e in errors), errors)
+
+    def test_new_term_in_quoted_block_is_not_exempt(self):
+        block = "> **Eski Tk dönemi uyarısı:** messagebox\n> yeni satır: status_var\n"
+        _fixture(self.root, **{"todo.md": block})
+        errors = docs_check.check_legacy_labels(self.root)
+        self.assertTrue(any("status_var" in e for e in errors), errors)
+
+    def test_renamed_script_entries_are_validated(self):
+        renamed = PYPROJECT.replace("data = ", "arama = ").replace("old101 = ", "soyagac = ")
+        readme = README.replace("uv run data", "uv run arama").replace(
+            "uv run old101", "uv run soyagac"
+        )
+        _fixture(self.root, **{"pyproject.toml": renamed, "README.md": readme})
+        self.assertEqual(docs_check.check_entry_points(self.root), [])
+
+    def test_missing_renamed_script_entry_is_detected(self):
+        renamed = PYPROJECT.replace("data = ", "arama = ").replace("old101 = ", "soyagac = ")
+        readme = README.replace("uv run data", "uv run arama").replace(
+            "uv run old101", "uv run soyagac"
+        )
+        drifted = renamed.replace('arama = "src.main:main"', 'arama = "src.main:missing"')
+        _fixture(self.root, **{"pyproject.toml": drifted, "README.md": readme})
+        errors = docs_check.check_entry_points(self.root)
+        self.assertTrue(any("'missing' giriş noktası" in e for e in errors), errors)
+
+    def test_distant_url_is_not_paired_with_command(self):
+        drifted = README.replace(
+            "uv run data\nhttp://localhost:8080",
+            "uv run data\n\nbir\niki\nüç\ndört\nhttp://localhost:8080",
+        )
+        _fixture(self.root, **{"README.md": drifted})
+        errors = docs_check.check_entry_points(self.root)
+        self.assertTrue(any("'uv run data' yanında" in e for e in errors), errors)
+
+    def test_main_exits_one_on_drift(self):
+        source = (docs_check.ROOT / "scripts" / "docs_check.py").read_text(encoding="utf-8")
+        _fixture(
+            self.root,
+            **{
+                "README.md": README + "\nmessagebox.showerror\n",
+                "scripts/docs_check.py": source,
+            },
+        )
+        self.assertEqual(docs_check.main(self.root), 1)
+        result = subprocess.run(
+            [sys.executable, "scripts/docs_check.py"],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

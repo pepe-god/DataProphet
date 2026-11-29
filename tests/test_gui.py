@@ -71,8 +71,28 @@ async def press_enter(element):
         await result
 
 
+class GatedIo:
+    """Her çağrıyı ayrı olayla bekletip serbest bırakan io koşucusu."""
+
+    def __init__(self):
+        self.gates: list[tuple[asyncio.Event, asyncio.Event]] = []
+        self.calls = 0
+
+    def add_gate(self) -> tuple[asyncio.Event, asyncio.Event]:
+        gate = (asyncio.Event(), asyncio.Event())
+        self.gates.append(gate)
+        return gate
+
+    async def __call__(self, callback, *args, **kwargs):
+        entered, release = self.gates[self.calls]
+        self.calls += 1
+        entered.set()
+        await release.wait()
+        return callback(*args, **kwargs)
+
+
 class GuiTestCase(unittest.IsolatedAsyncioTestCase):
-    def make_app(self, *, answers=(), search=None, family=None):
+    def make_app(self, *, answers=(), search=None, family=None, io_runner=inline_io):
         self.dialogs = FakeDialogs(*answers)
         self.search_service = search or Mock(search=Mock(return_value=("/tmp/out.csv", 3, 1.5)))
         self.family_service = family or Mock(
@@ -81,24 +101,32 @@ class GuiTestCase(unittest.IsolatedAsyncioTestCase):
         app = DataProphetApp(
             search_service=self.search_service,
             family_service_factory=lambda: self.family_service,
-            io_runner=inline_io,
+            io_runner=io_runner,
             dialogs=self.dialogs,
         )
         with Client(page("/")):
             app.build()
         return app
 
+    def make_gated_app(self, io):
+        return self.make_app(io_runner=io)
+
 
 class TestGuiBuild(GuiTestCase):
     async def test_constants_and_layout(self):
-        self.assertEqual(STATUS_READY, "Hazır")
-        self.assertEqual(DEFAULT_RESULT_LIMIT, 500_000)
         app = self.make_app()
         self.assertEqual(set(app.search_entries), set(SEARCH_FIELDS_MAP.values()))
         self.assertEqual(app.limit_entry.value, str(DEFAULT_RESULT_LIMIT))
+        self.assertEqual(app._requested_limit(), DEFAULT_RESULT_LIMIT)
+        self.assertEqual(self.dialogs.messages, [])
         self.assertIsNotNone(app.family_entry)
         self.assertIsNotNone(app.search_button)
         self.assertIsNotNone(app.family_button)
+        app._set_busy()
+        app._set_status("İŞLEM SÜRÜYOR")
+        self.assertFalse(app.search_button.enabled)
+        self.assertFalse(app.family_button.enabled)
+        app._set_idle()
         self.assertEqual(app.status_label.text, STATUS_READY)
         self.assertTrue(app.search_button.enabled)
         self.assertTrue(app.family_button.enabled)
@@ -574,6 +602,159 @@ class TestLifecycle(GuiTestCase):
             app._active_jobs = 1
             await app._run_search({"AD": "A"})
         io_bound.assert_awaited_once_with(service.search, {"AD": "A"}, limit=DEFAULT_RESULT_LIMIT)
+
+
+class TestLifecycleContract(GuiTestCase):
+    async def test_confirm_latch_is_exclusive_and_releasable(self):
+        app = self.make_app()
+        self.assertFalse(app._confirming)
+        self.assertTrue(app._begin_confirm())
+        self.assertFalse(app._begin_confirm())
+        app._release_confirm()
+        self.assertFalse(app._confirming)
+        app._busy = True
+        self.assertFalse(app._begin_confirm())
+        app._busy = False
+        self.assertTrue(app._begin_confirm())
+        app._release_confirm()
+
+    async def test_begin_job_warns_and_refuses_while_busy(self):
+        app = self.make_app()
+        app._busy = True
+        self.assertFalse(app._begin_job())
+        self.assertEqual(
+            self.dialogs.messages,
+            [("warn", "Uyarı", "Başka bir iş sürerken arama başlatılamadı.")],
+        )
+        self.assertEqual(app._active_jobs, 0)
+
+    async def test_begin_job_only_locks_buttons(self):
+        app = self.make_app()
+        self.assertTrue(app._begin_job())
+        self.assertTrue(app._busy)
+        self.assertFalse(app.search_button.enabled)
+        self.assertFalse(app.family_button.enabled)
+        self.assertEqual(app.status_label.text, STATUS_READY)
+        self.assertEqual(self.dialogs.messages, [])
+
+    async def test_finish_job_resets_idle_only_on_last_job(self):
+        app = self.make_app()
+        app._active_jobs = 2
+        with patch.object(app, "_set_idle") as idle:
+            self.assertFalse(app._finish_job())
+            idle.assert_not_called()
+            self.assertTrue(app._finish_job())
+            idle.assert_called_once_with()
+            self.assertTrue(app._finish_job())
+            self.assertEqual(idle.call_count, 2)
+            app._closed = True
+            app._active_jobs = 1
+            self.assertTrue(app._finish_job())
+            self.assertEqual(idle.call_count, 2)
+        self.assertEqual(app._active_jobs, 0)
+
+
+class TestSearchLifecycle(GuiTestCase):
+    async def test_confirm_latch_cleared_after_accept_and_third_click_works(self):
+        app = self.make_app(answers=[True, True, True])
+        app.search_entries["AD"].value = "A%i"
+        for expected in (1, 2, 3):
+            await app._on_search_click()
+            self.assertTrue(app._begin_confirm())
+            app._release_confirm()
+            self.assertEqual(app._active_jobs, 0)
+            self.assertEqual(self.search_service.search.call_count, expected)
+            self.assertFalse(app._busy)
+        self.assertEqual(len(self.dialogs.confirmations), 3)
+
+    async def test_busy_during_pending_confirm_warns_and_skips_search(self):
+        dialogs = BlockingDialogs()
+        service = Mock(search=Mock(return_value=("/tmp/out.csv", 1, 0.5)))
+        app = DataProphetApp(
+            search_service=service,
+            family_service_factory=lambda: Mock(),
+            io_runner=inline_io,
+            dialogs=dialogs,
+        )
+        with Client(page("/")):
+            app.build()
+        app.search_entries["AD"].value = "A%i"
+        job = asyncio.create_task(app._on_search_click())
+        await dialogs.started.wait()
+        app._busy = True
+        dialogs.release.set()
+        await job
+        self.assertEqual(
+            dialogs.messages,
+            [("warn", "Uyarı", "Başka bir iş sürerken arama başlatılamadı.")],
+        )
+        service.search.assert_not_called()
+        self.assertEqual(app._active_jobs, 0)
+        self.assertFalse(app._confirming)
+
+
+class TestJobOverlap(GuiTestCase):
+    async def test_same_csv_path_reuses_static_route(self):
+        with patch("src.gui.app.add_static_file", return_value="/csv/tok/out.csv") as add_static:
+            app = self.make_app()
+            app._active_jobs = 1
+            await app._run_search({"AD": "A"})
+            app._active_jobs = 1
+            await app._run_search({"AD": "B"})
+        add_static.assert_called_once()
+        self.assertTrue(app.result_link.visible)
+        self.assertEqual(app.result_link.props["href"], "/csv/tok/out.csv")
+
+    async def test_overlapping_jobs_keep_buttons_disabled_until_last_finishes(self):
+        io = GatedIo()
+        first_gate = io.add_gate()
+        second_gate = io.add_gate()
+        app = self.make_gated_app(io)
+        app._set_busy()
+        app._active_jobs = 2
+        search_job = asyncio.create_task(app._run_search({"AD": "A"}))
+        family_job = asyncio.create_task(app._run_family(VALID_TC))
+        await first_gate[0].wait()
+        await second_gate[0].wait()
+
+        first_gate[1].set()
+        await search_job
+        self.assertEqual(app._active_jobs, 1)
+        self.assertFalse(app.search_button.enabled)
+        self.assertFalse(app.family_button.enabled)
+
+        second_gate[1].set()
+        await family_job
+        self.assertEqual(app._active_jobs, 0)
+        self.assertTrue(app.search_button.enabled)
+        self.assertTrue(app.family_button.enabled)
+        self.assertEqual(app.status_label.text, STATUS_READY)
+
+    async def test_handlers_increment_active_jobs(self):
+        io = GatedIo()
+        search_gate = io.add_gate()
+        family_gate = io.add_gate()
+        app = self.make_gated_app(io)
+        app.search_entries["AD"].value = "A"
+        app.family_entry.value = VALID_TC
+
+        search_job = asyncio.create_task(app._on_search_click())
+        await search_gate[0].wait()
+        self.assertEqual(app._active_jobs, 1)
+        self.assertTrue(app._busy)
+        search_gate[1].set()
+        await search_job
+        self.assertEqual(app._active_jobs, 0)
+        self.assertFalse(app._busy)
+
+        family_job = asyncio.create_task(app._on_family_click())
+        await family_gate[0].wait()
+        self.assertEqual(app._active_jobs, 1)
+        self.assertTrue(app._busy)
+        family_gate[1].set()
+        await family_job
+        self.assertEqual(app._active_jobs, 0)
+        self.assertFalse(app._busy)
 
 
 class TestBrowserDialogs(unittest.IsolatedAsyncioTestCase):

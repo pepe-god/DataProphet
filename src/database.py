@@ -44,9 +44,11 @@ def _db_params(config, section: str) -> dict:
 
 
 def _close_pool(pool: object) -> None:
-    """mysql-connector havuzu `closeall()` sunmaz; `_remove_connections()` kullanılır."""
-    closer = getattr(pool, "closeall", None) or getattr(pool, "_remove_connections", None)
-    if closer is not None:
+    """mysql-connector havuzu `closeall()` sunmaz; çağrılabilir closer kullanılır."""
+    closer = getattr(pool, "closeall", None)
+    if not callable(closer):
+        closer = getattr(pool, "_remove_connections", None)
+    if callable(closer):
         closer()
 
 
@@ -70,7 +72,7 @@ class DatabaseProvider:
                 del cls._pools[(pool_path, section)]
 
     @classmethod
-    def _get_config(cls) -> configparser.ConfigParser:
+    def _get_config(cls) -> tuple[configparser.ConfigParser, str]:
         """Config'i yol bazında önbellekler; yol değişince eski havuzları kapatır."""
         path = _config_path()
         with cls._config_lock:
@@ -79,13 +81,12 @@ class DatabaseProvider:
                     cls._close_pools_for(cls._config_path)
                 cls._config = _load_config(path)
                 cls._config_path = path
-            return cls._config
+            return cls._config, path
 
     @classmethod
     def get_pool(cls, section: str) -> mysql.connector.pooling.MySQLConnectionPool:
         """Yol+bölüm için tekil havuzu döndürür (çift kontrollü kilit)."""
-        path = _config_path()
-        config = cls._get_config()
+        config, path = cls._get_config()
         if section not in config:
             raise ConfigError(f"'{section}' bölümü yok: {path}")
         key = (path, section)
@@ -127,5 +128,6 @@ class DatabaseProvider:
                 with contextlib.suppress(Exception):
                     _close_pool(pool)
             cls._pools.clear()
+        with cls._config_lock:
             cls._config = None
             cls._config_path = None

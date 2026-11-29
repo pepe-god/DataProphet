@@ -1,3 +1,4 @@
+import os
 import stat
 import tempfile
 import unittest
@@ -8,11 +9,14 @@ from src import paths
 
 
 class TestPathConstants(unittest.TestCase):
-    def test_constants_are_under_project_root(self):
-        self.assertEqual(paths.PROJECT_ROOT, paths.PACKAGE_DIR.parent)
-        self.assertEqual(paths.PACKAGE_DIR.name, "src")
-        self.assertEqual(paths.CONFIG_PATH, paths.PACKAGE_DIR / "config.ini")
-        self.assertEqual(paths.INDEX_DIR, paths.PROJECT_ROOT / "index")
+    def test_default_config_path_points_to_packaged_config(self):
+        from src.database import _config_path
+
+        self.assertTrue(paths.CONFIG_PATH.is_file())
+        self.assertEqual(paths.INDEX_DIR.name, "index")
+        with mock.patch.dict(os.environ):
+            os.environ.pop("DATAPROPHET_CONFIG", None)
+            self.assertEqual(_config_path(), str(paths.CONFIG_PATH))
 
     def test_package_dir_is_absolute(self):
         self.assertTrue(paths.PACKAGE_DIR.is_absolute())

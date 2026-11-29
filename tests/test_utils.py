@@ -155,8 +155,11 @@ class TestRestrictFile(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
 
     def test_chmod_errors_are_suppressed(self):
-        with mock.patch("src.utils.os.chmod", side_effect=OSError("yok")):
+        before = stat.S_IMODE(os.stat(self.path).st_mode)
+        with mock.patch("src.utils.os.chmod", side_effect=OSError("yok")) as chmod:
             restrict_file(self.path)
+        chmod.assert_called_once_with(self.path, 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), before)
 
 
 class TestSafeFilename(unittest.TestCase):
@@ -321,6 +324,36 @@ class TestWriteCsv(unittest.TestCase):
             write_csv(self.path, ["h"], rows(), metadata={"k": "v"})
         self.assertFalse(self.path.exists())
         self.assertFalse(Path(str(self.path) + ".meta.txt").exists())
+
+    def test_metadata_factory_failure_removes_csv_and_stale_sidecar(self):
+        stale = Path(str(self.path) + ".meta.txt")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text("eski csv", encoding="utf-8")
+        stale.write_text("eski meta", encoding="utf-8")
+        boom = RuntimeError("meta üretemedi")
+
+        def factory():
+            raise boom
+
+        with self.assertRaises(RuntimeError) as raised:
+            write_csv(self.path, ["h"], [["a"]], metadata_factory=factory)
+        self.assertIs(raised.exception, boom)
+        self.assertFalse(self.path.exists())
+        self.assertFalse(stale.exists())
+
+    def test_stale_sidecar_is_removed_on_row_failure(self):
+        stale = Path(str(self.path) + ".meta.txt")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text("eski meta", encoding="utf-8")
+
+        def rows():
+            yield ["a"]
+            raise OSError("disk doldu")
+
+        with self.assertRaisesRegex(OSError, "disk doldu"):
+            write_csv(self.path, ["h"], rows(), metadata={"k": "v"})
+        self.assertFalse(self.path.exists())
+        self.assertFalse(stale.exists())
 
 
 if __name__ == "__main__":

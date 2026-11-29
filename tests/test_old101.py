@@ -238,6 +238,10 @@ class ServiceTestCase(unittest.TestCase):
         }
         return people
 
+    def _pages(self, queries):
+        """``LIMIT %s OFFSET %s`` sorgularının (limit, offset) parametreleri."""
+        return [tuple(params[-2:]) for query, params in queries if "LIMIT %s OFFSET %s" in query]
+
     def test_connect_error_is_wrapped(self):
         broken = Old101Service(connect=Mock(side_effect=RuntimeError("no db")))
         with self.assertRaisesRegex(Old101Error, "bağlanılamadı"):
@@ -345,6 +349,11 @@ class ServiceTestCase(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Geçersiz TC"):
             self.service.search({"TC": "123"})
 
+    def test_search_rejects_invalid_parent_tcs(self):
+        for label in ("Anne TC'si", "Baba TC'si"):
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, "Geçersiz TC"):
+                self.service.search({label: "123"})
+
     def test_search_paginates_and_writes_metadata(self):
         self.db.search_rows = [person(f"2000000000{i}", "Ali", adi="=BAD") for i in range(3)]
         with patch.object(old_service, "PAGE_SIZE", 2):
@@ -368,46 +377,23 @@ class ServiceTestCase(unittest.TestCase):
         self.assertTrue(any("ANNEADI LIKE %s ESCAPE" in q for q in queries))
         self.assertEqual(len([q for q in queries if "LIMIT %s OFFSET %s" in q]), 2)
 
-    def test_search_honours_limit_with_bound_page_sizes(self):
-        self.db.search_rows = [person(f"200000000{i}", "Ali") for i in range(5)]
-        with patch.object(old_service, "PAGE_SIZE", 2):
-            path, count, duration = self.service.search({"Adı": "Ali"}, limit=3)
-        self.assertEqual(count, 3)
-        self.assertGreaterEqual(duration, 0)
-        text = Path(path).read_text(encoding="utf-8")
-        self.assertIn("Toplam Kayıt Sayısı,3", text)
-        pages = [
-            params[-2:]
-            for query, params in self.db.connections[0].cursors[0].executed
-            if "LIMIT %s OFFSET %s" in query
-        ]
-        self.assertEqual(pages, [(2, 0), (1, 2)])
-
-    def test_search_limit_larger_than_rows_stops_on_short_batch(self):
-        self.db.search_rows = [person(f"200000000{i}", "Ali") for i in range(3)]
-        with patch.object(old_service, "PAGE_SIZE", 2):
-            path, count, _ = self.service.search({"Adı": "Ali"}, limit=10)
-        pages = [
-            params[-2:]
-            for query, params in self.db.connections[0].cursors[0].executed
-            if "LIMIT %s OFFSET %s" in query
-        ]
-        self.assertEqual(pages, [(2, 0), (2, 2)])
-        self.assertEqual(count, 3)
-        text = Path(path).read_text(encoding="utf-8")
-        self.assertIn("Toplam Kayıt Sayısı,3", text)
-
-    def test_search_limit_exact_multiple_uses_full_pages(self):
-        self.db.search_rows = [person(f"200000000{i}", "Ali") for i in range(4)]
-        with patch.object(old_service, "PAGE_SIZE", 2):
-            _, count, _ = self.service.search({"Adı": "Ali"}, limit=4)
-        pages = [
-            params[-2:]
-            for query, params in self.db.connections[0].cursors[0].executed
-            if "LIMIT %s OFFSET %s" in query
-        ]
-        self.assertEqual(pages, [(2, 0), (2, 2)])
-        self.assertEqual(count, 4)
+    def test_search_limit_page_boundaries(self):
+        cases = (
+            (5, 3, [(2, 0), (1, 2)], 3),
+            (3, 10, [(2, 0), (2, 2)], 3),
+            (4, 4, [(2, 0), (2, 2)], 4),
+        )
+        for rows, limit, pages, count in cases:
+            with self.subTest(rows=rows, limit=limit):
+                self.db = FakeDB(search_rows=[person(f"200000000{i}", "Ali") for i in range(rows)])
+                service = Old101Service(connect=self.db.connect)
+                with patch.object(old_service, "PAGE_SIZE", 2):
+                    path, actual_count, duration = service.search({"Adı": "Ali"}, limit=limit)
+                self.assertEqual(actual_count, count)
+                self.assertGreaterEqual(duration, 0)
+                self.assertEqual(self._pages(self.db.connections[0].cursors[0].executed), pages)
+                text = Path(path).read_text(encoding="utf-8")
+                self.assertIn(f"Toplam Kayıt Sayısı,{count}", text)
 
     def test_search_removes_partial_file_on_query_error(self):
         self.db.search_rows = [person(f"2000000000{i}", "Ali") for i in range(4)]
@@ -431,6 +417,35 @@ class ServiceTestCase(unittest.TestCase):
         with self.assertRaisesRegex(Old101Error, "gsm down"):
             broken.family_tree(VALID_TC)
         self.assertTrue(conn.closed)
+
+    def test_gsm_cursor_construction_failure_closes_main_cursor(self):
+        main_conn = FakeConnection(self.db)
+        gsm_conn = FakeConnection(self.db)
+        main_cursor = Mock()
+        gsm_conn.cursor = Mock(side_effect=RuntimeError("gsm cursor"))
+        main_conn.cursor = Mock(return_value=main_cursor)
+        self.db.connect = Mock(side_effect=[main_conn, gsm_conn])
+        broken = Old101Service(connect=self.db.connect)
+        with self.assertRaisesRegex(RuntimeError, "gsm cursor"):
+            broken.family_tree(VALID_TC)
+        main_cursor.close.assert_called_once_with()
+        self.assertTrue(main_conn.closed)
+        self.assertTrue(gsm_conn.closed)
+
+    def test_both_cursors_close_on_family_query_error(self):
+        main_conn = FakeConnection(self.db)
+        gsm_conn = FakeConnection(self.db)
+        main_cursor = FakeCursor(self.db)
+        gsm_cursor = FakeCursor(self.db)
+        main_cursor.fail_on_call = 1
+        main_conn.cursor = Mock(return_value=main_cursor)
+        gsm_conn.cursor = Mock(return_value=gsm_cursor)
+        self.db.connect = Mock(side_effect=[main_conn, gsm_conn])
+        broken = Old101Service(connect=self.db.connect)
+        with self.assertRaisesRegex(Old101Error, "Sorgu hatası"):
+            broken.family_tree(VALID_TC)
+        self.assertTrue(main_cursor.closed)
+        self.assertTrue(gsm_cursor.closed)
 
     def test_invalid_parent_tcs_are_not_queried(self):
         self.db.people = {
@@ -631,6 +646,18 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
         )
         self.service.search.assert_not_called()
 
+    async def test_busy_family_click_warns_and_stays_idle(self):
+        app = self.make_app()
+        app.tc_entry.value = VALID_TC
+        app._set_busy()
+        await app._on_family_click()
+        self.assertEqual(
+            self.dialogs.messages[-1],
+            ("warn", "Uyarı", "Başka bir iş sürerken arama başlatılamadı."),
+        )
+        self.service.family_tree.assert_not_called()
+        self.assertEqual(app._active_jobs, 0)
+
     async def test_busy_click_is_ignored(self):
         app = self.make_app()
         app._busy = True
@@ -640,6 +667,12 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
         await app._on_search_click()
         self.service.family_tree.assert_not_called()
         self.service.search.assert_not_called()
+
+    async def test_confirm_latch_blocks_family_click(self):
+        app = self.make_app()
+        app._confirming = True
+        await app._on_family_click()
+        self.service.family_tree.assert_not_called()
 
     async def test_worker_error_reports_and_releases_busy(self):
         service = Mock(
@@ -665,6 +698,27 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
         app.destroy()
         await app._run_family(VALID_TC)
         self.assertEqual(self.dialogs.messages, [])
+
+    async def test_destroy_suppresses_search_notifications(self):
+        app = self.make_app()
+        app._set_busy()
+        app.destroy()
+        await app._run_search({"Adı": "Ali"})
+        self.assertEqual(self.dialogs.messages, [])
+        self.assertEqual(app._active_jobs, 0)
+
+    async def test_run_search_keeps_busy_until_last_job(self):
+        app = self.make_app()
+        app._set_busy()
+        app._active_jobs = 2
+        app._set_status("Arama yapılıyor...")
+        await app._run_search({"Adı": "Ali"})
+        self.assertEqual(app._active_jobs, 1)
+        self.assertTrue(app._busy)
+        self.assertEqual(app.status_label.text, "Arama yapılıyor...")
+        app._finish_job()
+        self.assertFalse(app._busy)
+        self.assertEqual(app.status_label.text, STATUS_READY)
 
     async def test_run_wires_shutdown_and_factory(self):
         app = self.make_app()

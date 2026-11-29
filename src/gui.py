@@ -80,6 +80,7 @@ class BaseApp:
         self._io_runner = io_runner or run.io_bound
         self._dialogs: Dialogs = dialogs or BrowserDialogs()
         self._busy = False
+        self._confirming = False
         self._active_jobs = 0
         self._closed = False
 
@@ -116,10 +117,32 @@ class BaseApp:
         if not self._closed:
             getattr(self._dialogs, level)(title, message)
 
+    def _begin_confirm(self) -> bool:
+        """Onay bekleyen ikinci tıklamayı engeller; kilidi alırsa True döner."""
+        if self._busy or self._confirming:
+            return False
+        self._confirming = True
+        return True
+
+    def _release_confirm(self) -> None:
+        """Onay kilidini serbest bırakır."""
+        self._confirming = False
+
+    def _begin_job(self) -> bool:
+        """İş başlatır; zaten meşgulse uyarı verip False döner."""
+        if self._busy:
+            self._notify("warn", "Uyarı", "Başka bir iş sürerken arama başlatılamadı.")
+            return False
+        self._set_busy()
+        return True
+
     def _finish_job(self) -> bool:
         """Aktif iş sayısını azaltır; son iş bittiyse True döner."""
         self._active_jobs = max(0, getattr(self, "_active_jobs", 0) - 1)
-        return self._active_jobs == 0
+        finished = self._active_jobs == 0
+        if finished and not self._closed:
+            self._set_idle()
+        return finished
 
     def destroy(self) -> None:
         self._closed = True
@@ -172,7 +195,6 @@ class DataProphetApp(BaseApp):
         super().__init__(io_runner=io_runner, dialogs=dialogs)
         self.search_service = search_service or SearchService()
         self.family_service_factory = family_service_factory or FamilyService
-        self._confirming = False
         self.result_link: Link | None = None
         self._csv_urls: dict[str, str] = {}
 
@@ -245,9 +267,8 @@ class DataProphetApp(BaseApp):
         return limit if limit > 0 else None
 
     async def _on_search_click(self) -> None:
-        if self._busy or self._confirming:
+        if not self._begin_confirm():
             return
-        self._confirming = True
         try:
             conds: dict[str, str] = {}
             for field, entry in self.search_entries.items():
@@ -269,24 +290,24 @@ class DataProphetApp(BaseApp):
                 "Satır sınırı yok; 100M+ kayıt ve yüzlerce MB CSV üretilebilir.\nDevam edilsin mi?",
             ):
                 return
-            if self._busy:
+            if not self._begin_job():
                 return
-            self._set_busy()
             self._set_status("Arama yapılıyor...")
             self._active_jobs += 1
         finally:
-            self._confirming = False
+            self._release_confirm()
         await self._run_search(conds, limit)
 
     async def _on_family_click(self) -> None:
-        if self._busy or self._confirming:
+        if self._confirming:
             return
         entry = self.family_entry
         tc = entry.value.strip() if entry is not None else ""
         if not is_valid_tc(tc):
             self._notify("warn", "Hata", "Geçersiz TC Numarası!")
             return
-        self._set_busy()
+        if not self._begin_job():
+            return
         self._set_status("Soy ağacı hazırlanıyor...")
         self._active_jobs += 1
         await self._run_family(tc)
@@ -313,8 +334,7 @@ class DataProphetApp(BaseApp):
         else:
             self._offer_csv(path)
         finally:
-            if self._finish_job() and not self._closed:
-                self._set_idle()
+            self._finish_job()
 
     def _offer_csv(self, path: str) -> None:
         """Başarılı aramanın CSV'sini tarayıcıda açılabilir bağlantı olarak sunar."""
@@ -342,8 +362,7 @@ class DataProphetApp(BaseApp):
         except Exception as exc:
             self._notify("error", "Hata", f"Soy ağacı hatası: {exc}")
         finally:
-            if self._finish_job() and not self._closed:
-                self._set_idle()
+            self._finish_job()
 
     def destroy(self) -> None:
         super().destroy()

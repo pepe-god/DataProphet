@@ -3,11 +3,12 @@ import csv
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from src.models import DB_FIELDS_LIST, FAMILY_CSV_HEADER, Person
 from src.services.base import WHERE_PARENTS, QueryError
-from src.services.family import FamilyService
+from src.services.family import PERSON_SELECT, FamilyService
+from tests import _runtime
 
 TC_MAIN = "12345678901"
 TC_MOTHER = "22345678901"
@@ -21,11 +22,6 @@ TC_UNCLE = "92345678901"
 TC_AUNT = "13345678901"
 TC_COUSIN = "14345678901"
 TC_GC = "15345678901"
-
-
-def _runtime(text: str) -> str:
-    """DB'den gelen gibi yeni bir str üretir; kimlik karşılaştırmasını yakalar."""
-    return "".join([text[:2], text[2:]])
 
 
 def _row(tc="", ad="AD", soyad="SOYAD", annetc="", babatc="", cinsiyet="Erkek", gsm=""):
@@ -168,7 +164,7 @@ class TestGetFullPerson(unittest.TestCase):
     def test_gsm_lookup_error_is_logged_and_yields_empty_list(self):
         service = _FakeFamily()
         service.conn_rows = [_row(TC_MAIN)]
-        service.gsm_error = RuntimeError("gsm tablosu yok")
+        service.gsm_error = QueryError("gsm tablosu yok")
 
         with self.assertLogs(level="WARNING") as logs:
             person = service.get_full_person(TC_MAIN)
@@ -176,6 +172,13 @@ class TestGetFullPerson(unittest.TestCase):
         self.assertEqual(person.GSM_LIST, [])
         self.assertIn("GSM verisi alınamadı", logs.output[0])
         self.assertIn("123*****01", logs.output[0])
+
+    def test_unexpected_gsm_error_propagates(self):
+        service = _FakeFamily()
+        service.conn_rows = [_row(TC_MAIN)]
+        service.gsm_error = RuntimeError("beklenmeyen hata")
+        with self.assertRaises(RuntimeError):
+            service.get_full_person(TC_MAIN)
 
 
 class TestGetRelatives(unittest.TestCase):
@@ -207,6 +210,15 @@ class TestGetRelatives(unittest.TestCase):
         service.gsm_rows = [{"TC": TC_CHILD, "GSM": ""}]
         people = service.get_relatives("TC = %s", (TC_CHILD,))
         self.assertEqual(people[0].GSM_LIST, [])
+
+    def test_full_query_and_params_are_asserted(self):
+        service = _FakeFamily()
+        service.full_rows = [_row(TC_MAIN)]
+        service.get_relatives("ANNETC = %s AND BABATC = %s", (TC_MOTHER, TC_FATHER))
+        section, query, params = service.section_calls("FULLDATA")[0]
+        self.assertEqual(section, "FULLDATA")
+        self.assertEqual(query, f"{PERSON_SELECT} WHERE ANNETC = %s AND BABATC = %s")
+        self.assertEqual(params, (TC_MOTHER, TC_FATHER))
 
 
 class TestBatchFetchDetails(unittest.TestCase):
@@ -407,11 +419,17 @@ class TestGetChildrenByParents(unittest.TestCase):
     def test_gsm_query_failure_keeps_address_map(self):
         service = _FakeFamily()
         service.address_rows = [{"TC": TC_MAIN, "GUNCELADRES": "Adres 1"}]
-        service.gsm_error = RuntimeError("gsm tablosu yok")
+        service.gsm_error = QueryError("gsm tablosu yok")
         addr_map, gsm_map = service._batch_fetch_details([TC_MAIN])
         self.assertEqual(addr_map, {TC_MAIN: "Adres 1"})
         self.assertEqual(gsm_map, {})
         self.assertTrue(any(call[0] == "GSMDATA" for call in service.calls))
+
+    def test_unexpected_batch_gsm_error_propagates(self):
+        service = _FakeFamily()
+        service.gsm_error = RuntimeError("beklenmeyen hata")
+        with self.assertRaises(RuntimeError):
+            service._batch_fetch_details([TC_MAIN])
 
 
 class TestResolvePerson(unittest.TestCase):
@@ -443,6 +461,30 @@ class TestResolvePerson(unittest.TestCase):
         self.assertEqual(second.AD, "AD")
         self.assertEqual(second.GUNCELADRES, "Eski")
         self.assertEqual(second.GSM_LIST, [])
+
+
+class TestMaterializeOne(unittest.TestCase):
+    def test_cleans_address_and_caches_person(self):
+        service = _FakeFamily()
+        person = service._materialize_one(_row(TC_MAIN), "Mahalle Sokak No 5", ["555"])
+        self.assertEqual(person.GUNCELADRES, "Mahalle")
+        self.assertEqual(person.GSM_LIST, ["555"])
+        self.assertIs(service._person_cache[TC_MAIN], person)
+
+    def test_cached_person_wins_over_new_row(self):
+        service = _FakeFamily()
+        first = service._materialize_one(_row(TC_MAIN, ad="İLK"), "Eski", [])
+        second = service._materialize_one(_row(TC_MAIN, ad="YENİ"), "Yeni", ["555"])
+        self.assertIs(second, first)
+        self.assertEqual(second.AD, "İLK")
+
+    def test_full_person_and_resolve_share_cache(self):
+        service = _FakeFamily()
+        service.conn_rows = [_row(TC_MAIN, ad="TAM")]
+        full = service.get_full_person(TC_MAIN)
+        resolved = service._resolve_person(_row(TC_MAIN, ad="ÇÖZÜM"), {}, {})
+        self.assertIs(resolved, full)
+        self.assertEqual(resolved.AD, "TAM")
 
 
 class TestAddSiblings(unittest.TestCase):
@@ -613,6 +655,28 @@ class TestAddExtended(unittest.TestCase):
                 service._get_children_by_parents.assert_called_once_with([TC_UNCLE, TC_AUNT])
 
 
+_TREE_PART_DEFAULTS = {
+    "get_full_person": {"return_value": None},
+    "_fetch_ancestors": {"return_value": []},
+    "_add_siblings": {"return_value": []},
+    "_add_children": {"return_value": []},
+    "_add_extended": {"return_value": []},
+}
+
+
+@contextlib.contextmanager
+def _patch_tree_parts(service, **overrides):
+    """Sahte generate_tree bağımlılıkları; override'lar patch.object kwargs'ıdır."""
+    parts = dict(_TREE_PART_DEFAULTS)
+    parts.update(overrides)
+    with contextlib.ExitStack() as stack:
+        mocks = {
+            name: stack.enter_context(patch.object(service, name, **kwargs))
+            for name, kwargs in parts.items()
+        }
+        yield mocks
+
+
 class TestGenerateTree(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -642,19 +706,31 @@ class TestGenerateTree(unittest.TestCase):
         grandma = Person(TC=TC_GM, AD="FATMA")
         sibling = Person(TC=TC_SIB)
         child = Person(TC=TC_CHILD)
-        uncle = Person(TC=TC_UNCLE)
-        with (
-            patch.object(service, "get_full_person", return_value=main),
-            patch.object(
-                service,
-                "_fetch_ancestors",
-                return_value=[("Anne", mother), ("Baba", father), ("Anneanne(Anne)", grandma)],
-            ),
-            patch.object(service, "_add_siblings", return_value=[("Erkek Kardeş", sibling)]),
-            patch.object(service, "_add_children", return_value=[("Oğlu", child)]),
-            patch.object(service, "_add_extended", return_value=[("Amca", uncle)]),
-        ):
+        mother_uncle = Person(TC=TC_UNCLE, AD="DAYI", SOYAD="ANNE", CINSIYET="Erkek")
+        father_uncle = Person(TC=TC_UNCLE, AD="AMCA", SOYAD="BABA", CINSIYET="Erkek")
+
+        def extended(p_tc, p_label):
+            if p_label == "Anne":
+                return [("Dayı", mother_uncle)]
+            return [("Amca", father_uncle)]
+
+        with _patch_tree_parts(
+            service,
+            get_full_person={"return_value": main},
+            _fetch_ancestors={
+                "return_value": [
+                    ("Anne", mother),
+                    ("Baba", father),
+                    ("Anneanne(Anne)", grandma),
+                ]
+            },
+            _add_siblings={"return_value": [("Erkek Kardeş", sibling)]},
+            _add_children={"return_value": [("Oğlu", child)]},
+            _add_extended={"side_effect": extended},
+        ) as parts:
             result = service.generate_tree(TC_MAIN)
+        parts["_add_extended"].assert_has_calls([call(TC_MOTHER, "Anne"), call(TC_FATHER, "Baba")])
+        self.assertEqual(parts["_add_extended"].call_count, 2)
 
         expected = self.tmp / "ALİ_YILMAZ.csv"
         self.assertEqual(result, f"Kaydedildi: {expected}")
@@ -671,10 +747,12 @@ class TestGenerateTree(unittest.TestCase):
                 "Anneanne(Anne)",
                 "Erkek Kardeş",
                 "Oğlu",
-                "Amca",
+                "Dayı",
                 "Amca",
             ],
         )
+        self.assertEqual((rows[7][1], rows[7][2], rows[7][3]), (TC_UNCLE, "DAYI", "ANNE"))
+        self.assertEqual((rows[8][1], rows[8][2], rows[8][3]), (TC_UNCLE, "AMCA", "BABA"))
         self.assertEqual(rows[1][4], "555 | 666")
 
     def test_success_passes_header_rows_and_unique_filename_to_save(self):
@@ -684,20 +762,15 @@ class TestGenerateTree(unittest.TestCase):
         service._person_cache[TC_MAIN] = Person(TC=TC_MAIN, AD="ESKİ")
         saved = {}
         main = Person(TC=TC_MAIN, AD="AD", SOYAD="SOYAD")
-        with (
-            patch.object(service, "get_full_person", return_value=main),
-            patch.object(service, "_fetch_ancestors", return_value=[]),
-            patch.object(service, "_add_siblings", return_value=[]),
-            patch.object(service, "_add_children", return_value=[]),
-            patch.object(service, "_add_extended", return_value=[]) as extended,
-            patch.object(
-                service,
-                "save_to_csv",
-                side_effect=lambda filename, header, rows: saved.update(
+        with _patch_tree_parts(
+            service,
+            get_full_person={"return_value": main},
+            save_to_csv={
+                "side_effect": lambda filename, header, rows: saved.update(
                     filename=filename, header=header, rows=rows
-                ),
-            ),
-        ):
+                )
+            },
+        ) as parts:
             result = service.generate_tree(TC_MAIN)
 
         expected = self.tmp / "AD_SOYAD_2.csv"
@@ -706,8 +779,40 @@ class TestGenerateTree(unittest.TestCase):
         self.assertEqual(saved["header"], FAMILY_CSV_HEADER)
         self.assertEqual(len(saved["rows"]), 1)
         self.assertEqual(saved["rows"][0][0], "Ana Kayıt")
-        extended.assert_not_called()
+        parts["_add_extended"].assert_not_called()
         self.assertNotIn(TC_MAIN, service._person_cache)
+
+    def test_fetch_ancestors_error_propagates_without_csv(self):
+        service = _FakeFamily()
+        self._patch_index()
+        main = Person(TC=TC_MAIN, AD="ALİ", SOYAD="YILMAZ")
+        with (
+            _patch_tree_parts(
+                service,
+                get_full_person={"return_value": main},
+                _fetch_ancestors={"side_effect": QueryError("sorgu hatası")},
+            ),
+            self.assertRaises(QueryError) as ctx,
+        ):
+            service.generate_tree(TC_MAIN)
+        self.assertIn("sorgu hatası", str(ctx.exception))
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_save_error_propagates_without_leftover_csv(self):
+        service = _FakeFamily()
+        self._patch_index()
+        main = Person(TC=TC_MAIN, AD="ALİ", SOYAD="YILMAZ")
+        with (
+            _patch_tree_parts(
+                service,
+                get_full_person={"return_value": main},
+                save_to_csv={"side_effect": QueryError("disk dolu")},
+            ),
+            self.assertRaises(QueryError) as ctx,
+        ):
+            service.generate_tree(TC_MAIN)
+        self.assertIn("disk dolu", str(ctx.exception))
+        self.assertEqual(list(self.tmp.iterdir()), [])
 
 
 class TestLogGsmInfo(unittest.TestCase):

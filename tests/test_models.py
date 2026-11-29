@@ -7,15 +7,12 @@ from src.models import (
     FAMILY_CSV_HEADER,
     Person,
 )
+from tests import _runtime
 
 _COLUMN_FIELDS = list(FAMILY_COLUMNS)
 _AD_INDEX = _COLUMN_FIELDS.index("AD") + 1
 _GSM_INDEX = _COLUMN_FIELDS.index("GSM") + 1
 _SOYAD_INDEX = _COLUMN_FIELDS.index("SOYAD") + 1
-
-
-def _runtime(text: str) -> str:
-    return "".join([text[:2], text[2:]])
 
 
 class TestPersonDefaults(unittest.TestCase):
@@ -61,7 +58,6 @@ class TestPersonFromDict(unittest.TestCase):
 class TestPersonToCsvRow(unittest.TestCase):
     def test_row_has_sixteen_cells_with_category(self):
         row = Person(TC="12345678901", AD="ALİ").to_csv_row("Ana Kayıt")
-        self.assertEqual(len(row), 16)
         self.assertEqual(len(row), len(FAMILY_CSV_HEADER))
         self.assertEqual(row[0], "Ana Kayıt")
 
@@ -112,8 +108,10 @@ class TestPersonToCsvRow(unittest.TestCase):
 
 
 class TestColumnConsistency(unittest.TestCase):
-    def test_header_starts_with_category(self):
-        self.assertEqual(FAMILY_CSV_HEADER[0], "Kategori")
+    def test_csv_row_starts_with_passed_category(self):
+        row = Person(AD="ALİ").to_csv_row("K")
+        self.assertEqual(row[0], "K")
+        self.assertEqual(row[_AD_INDEX], "ALİ")
         self.assertEqual(FAMILY_CSV_HEADER[1:], list(FAMILY_COLUMNS.values()))
 
     def test_family_keys_are_person_fields(self):

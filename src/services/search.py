@@ -23,6 +23,8 @@ class SearchService(BaseService):
         self, conditions: dict[str, str], limit: int | None = None
     ) -> tuple[str, int, float]:
         """Sonucu belleğe almadan satır satır CSV'ye yazar; (yol, satır, süre) döner."""
+        if limit is not None and limit <= 0:
+            limit = None
         logging.info("--- Gelişmiş Arama Başlatıldı ---")
         unknown = set(conditions) - _SEARCH_FIELDS
         if unknown:

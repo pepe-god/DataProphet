@@ -1,7 +1,7 @@
 import configparser
 import logging
 import time
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -106,13 +106,17 @@ class Old101Service:
         try:
             conn = self._connect(main_cfg)
             gsm_conn = self._connect(gsm_cfg)
-            main_cursor = conn.cursor(dictionary=True)
-            gsm_cursor = gsm_conn.cursor(dictionary=True)
+            main_cursor = None
+            gsm_cursor = None
             try:
+                main_cursor = conn.cursor(dictionary=True)
+                gsm_cursor = gsm_conn.cursor(dictionary=True)
                 yield main_cursor, gsm_cursor
             finally:
-                main_cursor.close()
-                gsm_cursor.close()
+                if main_cursor is not None:
+                    main_cursor.close()
+                if gsm_cursor is not None:
+                    gsm_cursor.close()
         finally:
             if conn is not None:
                 conn.close()
@@ -183,6 +187,57 @@ class Old101Service:
         ensure_index_dir()
         return unique_path(INDEX_DIR / name)
 
+    def _relatives(self, cursor: Any, main: dict) -> Iterator[tuple[dict, str]]:
+        """Ana kaydın akrabalarını kategoriyle birlikte, tekrarsız üretir."""
+        seen = {str(main.get("TC") or "")}
+        mother = self._parent(cursor, main, "ANNETC")
+        father = self._parent(cursor, main, "BABATC")
+
+        def emit(person: dict, category: str) -> Iterator[tuple[dict, str]]:
+            tc = str(person.get("TC") or "")
+            if tc and tc in seen:
+                return
+            seen.add(tc)
+            yield person, category
+
+        for parent, side in ((mother, "Anne"), (father, "Baba")):
+            if parent is None:
+                continue
+            yield from emit(parent, side)
+            for field, label in (
+                ("ANNETC", f"Büyükanne ({side}'nin Anne)"),
+                ("BABATC", f"Büyükbaba ({side}'nin Baba)"),
+            ):
+                grandparent = self._parent(cursor, parent, field)
+                if grandparent is not None:
+                    yield from emit(grandparent, label)
+
+        for child in self._children(cursor, str(main.get("TC") or "")):
+            yield from emit(child, "Çocuk")
+            for grandchild in self._children(cursor, str(child.get("TC") or "")):
+                yield from emit(grandchild, self._label(child, "'ın Çocuğu"))
+
+        for sibling in self._siblings(cursor, main):
+            yield from emit(sibling, "Kardeşi")
+            for niece in self._children(cursor, str(sibling.get("TC") or "")):
+                yield from emit(niece, "Yeğeni")
+                for grandniece in self._children(cursor, str(niece.get("TC") or "")):
+                    yield from emit(grandniece, self._label(niece, "'ın Çocuğu"))
+
+        uncles: list[str] = []
+        for parent, label in ((mother, "Dayı/Teyze"), (father, "Amca/Hala")):
+            if parent is None:
+                continue
+            for uncle in self._siblings(cursor, parent):
+                yield from emit(uncle, label)
+                uncles.append(str(uncle.get("TC") or ""))
+
+        for uncle_tc in uncles:
+            for cousin in self._children(cursor, uncle_tc):
+                yield from emit(cousin, "Kuzen")
+                for child in self._children(cursor, str(cousin.get("TC") or "")):
+                    yield from emit(child, self._label(cousin, "'ın Çocuğu"))
+
     def family_tree(self, tc: str) -> tuple[str, int]:
         """Soy ağacını CSV'ye yazar; (sonuç mesajı, satır sayısı) döner."""
         if not is_valid_tc(tc):
@@ -202,46 +257,8 @@ class Old101Service:
                 rows.append(self._cell(person, category, gsm))
 
             add(main, "Ana Kayıt")
-            mother = self._parent(cursor, main, "ANNETC")
-            father = self._parent(cursor, main, "BABATC")
-
-            for parent, side in ((mother, "Anne"), (father, "Baba")):
-                if parent is None:
-                    continue
-                add(parent, side)
-                for field, label in (
-                    ("ANNETC", f"Büyükanne ({side}'nin Anne)"),
-                    ("BABATC", f"Büyükbaba ({side}'nin Baba)"),
-                ):
-                    grandparent = self._parent(cursor, parent, field)
-                    if grandparent is not None:
-                        add(grandparent, label)
-
-            for child in self._children(cursor, tc):
-                add(child, "Çocuk")
-                for grandchild in self._children(cursor, str(child.get("TC") or "")):
-                    add(grandchild, self._label(child, "'ın Çocuğu"))
-
-            for sibling in self._siblings(cursor, main):
-                add(sibling, "Kardeşi")
-                for niece in self._children(cursor, str(sibling.get("TC") or "")):
-                    add(niece, "Yeğeni")
-                    for grandniece in self._children(cursor, str(niece.get("TC") or "")):
-                        add(grandniece, self._label(niece, "'ın Çocuğu"))
-
-            uncles: list[str] = []
-            for parent, label in ((mother, "Dayı/Teyze"), (father, "Amca/Hala")):
-                if parent is None:
-                    continue
-                for uncle in self._siblings(cursor, parent):
-                    add(uncle, label)
-                    uncles.append(str(uncle.get("TC") or ""))
-
-            for uncle_tc in uncles:
-                for cousin in self._children(cursor, uncle_tc):
-                    add(cousin, "Kuzen")
-                    for child in self._children(cursor, str(cousin.get("TC") or "")):
-                        add(child, self._label(cousin, "'ın Çocuğu"))
+            for person, category in self._relatives(cursor, main):
+                add(person, category)
 
         name = safe_filename(f"{main.get('ADI', '')}_{main.get('SOYADI', '')}")
         path = self._target(f"{name}.csv")
@@ -260,6 +277,9 @@ class Old101Service:
             raise ValueError("Lütfen en az bir arama kriteri girin.")
         if conds.get("TC") and not is_valid_tc(conds["TC"]):
             raise ValueError("Geçersiz TC kimlik numarası.")
+        for field in ("ANNETC", "BABATC"):
+            if conds.get(field) and not is_valid_tc(conds[field]):
+                raise ValueError("Geçersiz TC kimlik numarası.")
 
         clauses, params = build_conditions(conds)
         query = f"SELECT {', '.join(FIELDS)} FROM `101m` WHERE {' AND '.join(clauses)}"

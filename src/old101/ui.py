@@ -27,7 +27,6 @@ class Old101App(BaseApp):
         super().__init__(io_runner=io_runner, dialogs=dialogs)
         self.service = service or Old101Service()
         self.limit_entry: Input | None = None
-        self._confirming = False
 
     @property
     def tc_entry(self) -> Input | None:
@@ -82,22 +81,22 @@ class Old101App(BaseApp):
         return limit if limit > 0 else None
 
     async def _on_family_click(self) -> None:
-        if self._busy or self._confirming:
+        if self._confirming:
             return
         entry = self.tc_entry
         tc = entry.value.strip() if entry is not None else ""
         if not is_valid_tc(tc):
             self._notify("warn", "Uyarı", "Geçersiz TC kimlik numarası.")
             return
-        self._set_busy()
+        if not self._begin_job():
+            return
         self._set_status("Soy ağacı hazırlanıyor...")
         self._active_jobs += 1
         await self._run_family(tc)
 
     async def _on_search_click(self) -> None:
-        if self._busy or self._confirming:
+        if not self._begin_confirm():
             return
-        self._confirming = True
         try:
             criteria = {
                 label: entry.value
@@ -115,14 +114,12 @@ class Old101App(BaseApp):
                 "Devam edilsin mi?",
             ):
                 return
-            if self._busy:
-                self._notify("warn", "Uyarı", "Başka bir iş sürerken arama başlatılamadı.")
+            if not self._begin_job():
                 return
-            self._set_busy()
             self._set_status("Arama yapılıyor...")
             self._active_jobs += 1
         finally:
-            self._confirming = False
+            self._release_confirm()
         await self._run_search(criteria, limit)
 
     async def _run_family(self, tc: str) -> None:
@@ -134,8 +131,7 @@ class Old101App(BaseApp):
         except Exception as exc:
             self._notify("error", "Hata", str(exc))
         finally:
-            if self._finish_job() and not self._closed:
-                self._set_idle()
+            self._finish_job()
 
     async def _run_search(self, criteria: dict[str, str], limit: int | None = None) -> None:
         try:
@@ -150,8 +146,7 @@ class Old101App(BaseApp):
         except Exception as exc:
             self._notify("error", "Hata", str(exc))
         finally:
-            if self._finish_job() and not self._closed:
-                self._set_idle()
+            self._finish_job()
 
     def _new_client_app(self) -> Old101App:
         """Her tarayıcı istemcisi için ayrı kontrolör üretir."""

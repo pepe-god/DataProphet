@@ -45,8 +45,6 @@ source = ["src"]
 omit = [
     "src/__main__.py",
     "src/main.py",
-    "src/old101/ui.py",
-    "src/old101/__init__.py",
 ]
 
 [tool.coverage.report]

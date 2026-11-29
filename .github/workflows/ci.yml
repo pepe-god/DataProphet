@@ -36,7 +36,14 @@ jobs:
         run: uv run python scripts/docs_check.py
       - name: Testler ve kapsam
         run: |
-          uv run python -m coverage run -m unittest discover -s tests -t .
+          set -o pipefail
+          uv run python -m coverage run -m unittest discover -s tests -t . 2>&1 | tee unittest.log
           uv run python -m coverage report --fail-under=90
+          uv run python -m coverage report --fail-under=90 \
+            --include='src/services/*,src/gui.py,src/old101/*'
+          skips=$(grep -oE 'skipped=[0-9]+' unittest.log | tail -1 | cut -d= -f2)
+          skips=${skips:-0}
+          echo "canlı atlama sayısı: $skips (taban: 2)"
+          test "$skips" -le 2
       - name: Mutasyon testi
         run: uv run python scripts/mutation.py --threshold 85

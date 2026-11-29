@@ -1,12 +1,12 @@
 import csv
-import io
-import logging
 import os
 import stat
 import tempfile
 import unittest
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.models import DB_FIELDS_LIST
@@ -25,19 +25,27 @@ def _empty_row():
     return dict.fromkeys(HEADER, "")
 
 
+@contextmanager
+def patched_search(tmp, batches=(), fail=None):
+    """Ortak arama patch'leri; ``out`` ve ``iter_query`` mock'unu verir."""
+    out = Path(tmp) / "search.csv"
+    with (
+        patch("src.services.search.unique_path", return_value=out),
+        patch(
+            "src.services.base.BaseService.iter_query",
+            return_value=iter(batches),
+            side_effect=fail,
+        ) as iter_query,
+    ):
+        yield SimpleNamespace(out=out, iter_query=iter_query)
+
+
 class TestSearchQueryBuilding(unittest.TestCase):
     def _run(self, conditions, limit=None, batches=()):
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "search.csv"
-            with (
-                patch("src.services.search.unique_path", return_value=out),
-                patch(
-                    "src.services.base.BaseService.iter_query", return_value=iter(batches)
-                ) as iter_query,
-            ):
-                path, count, _ = SearchService().search(conditions, limit=limit)
-            query, params = iter_query.call_args.args[1:]
-            return path, count, query, params
+        with tempfile.TemporaryDirectory() as tmp, patched_search(tmp, batches) as patched:
+            path, count, _ = SearchService().search(conditions, limit=limit)
+            query, params = patched.iter_query.call_args.args[1:]
+        return path, count, query, params
 
     def test_empty_conditions_use_where_true(self):
         _, count, query, params = self._run({})
@@ -75,6 +83,16 @@ class TestSearchQueryBuilding(unittest.TestCase):
         self.assertNotIn("LIMIT", query)
         self.assertEqual(params, ())
 
+    def test_limit_zero_is_treated_as_none(self):
+        _, _, query, params = self._run({}, limit=0)
+        self.assertNotIn("LIMIT", query)
+        self.assertEqual(params, ())
+
+    def test_negative_limit_is_treated_as_none(self):
+        _, _, query, params = self._run({"TC": "11111111111"}, limit=-5)
+        self.assertNotIn("LIMIT", query)
+        self.assertEqual(params, ("11111111111",))
+
     def test_selects_all_declared_fields_from_table(self):
         _, _, query, _ = self._run({})
         self.assertTrue(query.startswith(f"SELECT {', '.join(HEADER)} FROM `109m` WHERE"))
@@ -84,11 +102,7 @@ class TestSearchOutput(unittest.TestCase):
     def _search(self, batches, conditions=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        out = Path(tmp.name) / "search.csv"
-        with (
-            patch("src.services.search.unique_path", return_value=out),
-            patch("src.services.base.BaseService.iter_query", return_value=iter(batches)),
-        ):
+        with patched_search(tmp.name, batches):
             return SearchService().search(conditions or {"TC": "1"})
 
     def test_rows_written_with_header_and_escaped_cells(self):
@@ -129,36 +143,30 @@ class TestSearchOutput(unittest.TestCase):
         self.assertGreaterEqual(duration, 0.0)
 
     def test_duration_is_end_minus_start(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        out = Path(tmp.name) / "search.csv"
-        with (
-            patch("src.services.search.unique_path", return_value=out),
-            patch("src.services.search.time.monotonic", side_effect=[2.0, 5.5]),
-            patch("src.services.base.BaseService.iter_query", return_value=iter(())),
-        ):
-            _, _, duration = SearchService().search({})
+        with tempfile.TemporaryDirectory() as tmp, patched_search(tmp) as patched:
+            with patch("src.services.search.time.monotonic", side_effect=[2.0, 5.5]):
+                _, _, duration = SearchService().search({})
+            meta = Path(f"{patched.out}.meta.txt").read_text(encoding="utf-8")
         self.assertEqual(duration, 3.5)
-        self.assertIn("sure\t3.50s", Path(f"{out}.meta.txt").read_text(encoding="utf-8"))
+        self.assertIn("sure\t3.50s", meta)
 
     def test_writer_failure_removes_partial_file(self):
         class _ExplodingRow(dict):
             def get(self, *_args):
                 raise RuntimeError("hücre hatası")
 
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        out = Path(tmp.name) / "search.csv"
-        with (
-            patch("src.services.search.unique_path", return_value=out),
-            patch(
-                "src.services.base.BaseService.iter_query",
-                return_value=iter([[_ExplodingRow()]]),
-            ),
-            self.assertRaises(RuntimeError),
+        for label, batches, fail in (
+            ("hücre", [[_ExplodingRow()]], None),
+            ("sorgu", (), RuntimeError("sorgu hatası")),
         ):
-            SearchService().search({"TC": "1"})
-        self.assertFalse(out.exists())
+            with (
+                self.subTest(label=label),
+                tempfile.TemporaryDirectory() as tmp,
+                patched_search(tmp, batches, fail) as patched,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "hatası"):
+                    SearchService().search({"TC": "1"})
+                self.assertFalse(patched.out.exists())
 
 
 class TestSearchErrorPath(unittest.TestCase):
@@ -178,17 +186,10 @@ class TestSearchErrorPath(unittest.TestCase):
             self.assertFalse(fake_csv.exists())
 
     def test_successful_search_restricts_file_permissions(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "search_izin.csv"
-            with (
-                patch("src.services.search.unique_path", return_value=out),
-                patch(
-                    "src.services.base.BaseService.iter_query",
-                    return_value=iter([[{"TC": "1"}]]),
-                ),
-            ):
-                SearchService().search({"TC": "1"})
-            self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
+        with tempfile.TemporaryDirectory() as tmp, patched_search(tmp, [[{"TC": "1"}]]) as patched:
+            SearchService().search({"TC": "1"})
+            mode = stat.S_IMODE(patched.out.stat().st_mode)
+        self.assertEqual(mode, 0o600)
 
     def test_taken_filename_gets_numeric_suffix(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -211,14 +212,9 @@ class TestSearchErrorPath(unittest.TestCase):
 
 class TestSearchCsvEscaping(unittest.TestCase):
     def test_formula_cells_are_escaped(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "search_formul.csv"
-            batch = [{"TC": "1", "AD": "=1+1", "SOYAD": "-2", "GSM": "+90"}]
-            with (
-                patch("src.services.search.unique_path", return_value=out),
-                patch("src.services.base.BaseService.iter_query", return_value=iter([batch])),
-            ):
-                path, count, _ = SearchService().search({"TC": "1"})
+        batch = [{"TC": "1", "AD": "=1+1", "SOYAD": "-2", "GSM": "+90"}]
+        with tempfile.TemporaryDirectory() as tmp, patched_search(tmp, [batch]):
+            path, count, _ = SearchService().search({"TC": "1"})
             self.assertEqual(count, 1)
             with open(path, encoding="utf-8", newline="") as f:
                 rows = list(csv.reader(f))
@@ -226,14 +222,8 @@ class TestSearchCsvEscaping(unittest.TestCase):
 
 
 class TestSearchHardening(unittest.TestCase):
-    def _search(self, conditions, out):
-        with (
-            patch("src.services.search.unique_path", return_value=out),
-            patch(
-                "src.services.base.BaseService.iter_query",
-                return_value=iter([[{"TC": TC}]]),
-            ),
-        ):
+    def _search(self, conditions, tmp):
+        with patched_search(tmp, [[{"TC": TC}]]):
             return SearchService().search(conditions)
 
     def test_unknown_field_is_not_used_in_sql(self):
@@ -244,22 +234,19 @@ class TestSearchHardening(unittest.TestCase):
         with self.assertRaises(ValueError):
             SearchService().search({"TC = %s OR 1=1 --": "x"})
 
-    def test_debug_log_has_no_raw_pii(self):
-        stream = io.StringIO()
-        handler = logging.StreamHandler(stream)
-        root = logging.getLogger()
-        old_level = root.level
-        root.addHandler(handler)
-        root.setLevel(logging.DEBUG)
-        try:
-            SearchService()._build_conditions({"TC": "12345678901", "AD": "GIZLIAD"})
-        finally:
-            root.removeHandler(handler)
-            root.setLevel(old_level)
-        text = stream.getvalue()
-        self.assertNotIn("12345678901", text)
+    def test_full_search_logs_have_no_raw_pii(self):
+        raw_tc = "12345678901"
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patched_search(tmp, [[{"TC": raw_tc, "AD": "GIZLIAD"}]]),
+            self.assertLogs(level="DEBUG") as captured,
+        ):
+            SearchService().search({"TC": raw_tc, "AD": "GIZLIAD"})
+        text = "\n".join(captured.output)
+        self.assertNotIn(raw_tc, text)
         self.assertNotIn("GIZLIAD", text)
         self.assertIn("TC:", text)
+        self.assertIn("AD:", text)
 
     def test_like_meta_characters_are_escaped(self):
         clauses, params = SearchService()._build_conditions({"AD": "%ali_"})
@@ -267,21 +254,16 @@ class TestSearchHardening(unittest.TestCase):
         self.assertEqual(params, ("%ali\\_",))
 
     def test_output_is_owner_only_even_with_restrict_file_mocked(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "x.csv"
-            with (
-                patch("src.services.search.unique_path", return_value=out),
-                patch("src.services.base.BaseService.iter_query", return_value=iter([[]])),
-                patch("src.utils.restrict_file"),
-            ):
+        with tempfile.TemporaryDirectory() as tmp, patched_search(tmp) as patched:
+            with patch("src.utils.restrict_file"):
                 SearchService().search({})
-            self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
+            mode = stat.S_IMODE(patched.out.stat().st_mode)
+        self.assertEqual(mode, 0o600)
 
     def test_meta_sidecar_is_masked(self):
         with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "x.csv"
-            self._search({"TC": "12345678901"}, out)
-            meta = (Path(tmp) / "x.csv.meta.txt").read_text(encoding="utf-8")
+            self._search({"TC": "12345678901"}, tmp)
+            meta = (Path(tmp) / "search.csv.meta.txt").read_text(encoding="utf-8")
         self.assertIn("123*****01", meta)
         self.assertNotIn("12345678901", meta)
         self.assertIn("satir\t1", meta)

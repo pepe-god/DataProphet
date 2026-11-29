@@ -1,11 +1,12 @@
 import contextlib
 import logging
+import re
 from collections.abc import Container
 from contextlib import contextmanager
 from typing import Any, NoReturn
 
 from ..database import DatabaseProvider
-from ..utils import is_valid_tc, write_csv, write_metadata
+from ..utils import is_valid_tc, write_csv
 
 WHERE_PARENTS = "ANNETC = %s OR BABATC = %s"
 
@@ -22,6 +23,8 @@ def _raise_query_error(
 
 
 def build_query_condition(field: str, value: str) -> str:
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]*", field):
+        raise ValueError(f"Geçersiz alan adı: {field}")
     if field == "DOGUMTARIHI" and len(value) == 4 and value.isdigit():
         return "LEFT(DOGUMTARIHI, 4) = %s"
     if "%" in value:
@@ -144,7 +147,3 @@ class BaseService:
         metadata: dict | None = None,
     ):
         return write_csv(filename, header, rows, metadata=metadata)
-
-    @staticmethod
-    def _write_metadata(filename: str, metadata: dict):
-        return write_metadata(filename, metadata)

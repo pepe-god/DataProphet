@@ -30,6 +30,7 @@ MODULE_TESTS: dict[str, list[str]] = {
     "src/services/family.py": ["tests.test_family"],
     "src/services/gsm.py": ["tests.test_gsm"],
     "src/gui.py": ["tests.test_gui"],
+    "src/old101/ui.py": ["tests.test_old101"],
 }
 
 # GUI'de yalnız davranış taşıyan işleyiciler mutate edilir; yerleşim kodu
@@ -38,12 +39,29 @@ MODULE_FUNCTIONS: dict[str, set[str]] = {
     "src/gui.py": {
         "_set_busy",
         "_set_idle",
+        "_begin_confirm",
+        "_release_confirm",
+        "_begin_job",
+        "_finish_job",
+        "_notify",
         "_on_search_click",
         "_on_family_click",
+        "_requested_limit",
+        "_hide_csv_link",
+        "_offer_csv",
         "_run_search",
         "_run_family",
         "run",
         "destroy",
+    },
+    "src/old101/ui.py": {
+        "_requested_limit",
+        "_on_family_click",
+        "_on_search_click",
+        "_run_family",
+        "_run_search",
+        "_new_client_app",
+        "main",
     },
 }
 
@@ -84,9 +102,10 @@ def _write_config(temp_root: Path, module: str, tests: list[str]) -> Path:
     return path
 
 
-def _filter_mutants(session: Path, module: str) -> None:
+def _filter_mutants(session: Path, module: str) -> tuple[int, int]:
     con = sqlite3.connect(session)
     try:
+        before = int(con.execute("SELECT COUNT(*) FROM work_items").fetchone()[0])
         allowed = MODULE_FUNCTIONS.get(module)
         if allowed:
             placeholders = ", ".join("?" for _ in allowed)
@@ -102,29 +121,50 @@ def _filter_mutants(session: Path, module: str) -> None:
             (f"{ANNOTATION_OPERATOR_PREFIX}%",),
         )
         con.commit()
+        after = int(con.execute("SELECT COUNT(*) FROM work_items").fetchone()[0])
+        return before, after
     finally:
         con.close()
 
 
 def _collect(
     session: Path,
-) -> tuple[list[tuple[str, str]], list[tuple[str, int, str, str, str]]]:
+) -> tuple[list[tuple[str, str, str]], list[tuple[str, int, str, str, str, str]]]:
     con = sqlite3.connect(session)
     try:
         rows = con.execute(
-            "SELECT m.module_path, lower(r.test_outcome), m.start_pos_row, "
-            "m.operator_name, m.definition_name, r.diff "
+            "SELECT r.job_id, m.module_path, lower(r.test_outcome), lower(r.worker_outcome), "
+            "m.start_pos_row, m.operator_name, m.definition_name, r.diff, r.output "
             "FROM work_results r JOIN mutation_specs m ON m.job_id = r.job_id"
         ).fetchall()
     finally:
         con.close()
-    outcomes: list[tuple[str, str]] = []
-    survivors: list[tuple[str, int, str, str, str]] = []
-    for module, outcome, row, operator, definition, diff in rows:
-        outcomes.append((str(module), str(outcome)))
-        if outcome == "survived":
+    outcomes: list[tuple[str, str, str]] = []
+    survivors: list[tuple[str, int, str, str, str, str]] = []
+    for (
+        job_id,
+        module,
+        test_outcome,
+        worker_outcome,
+        row,
+        operator,
+        definition,
+        diff,
+        output,
+    ) in rows:
+        output_text = str(output or "").strip()
+        test_outcome = str(test_outcome or "")
+        first_line = output_text.splitlines()[0].strip().lower() if output_text else ""
+        outcome = (
+            "timeout" if test_outcome == "killed" and first_line == "timeout" else test_outcome
+        )
+        if not outcome:
+            outcome = str(worker_outcome or "unknown")
+        reason = f"{outcome}: {output_text[:300]}" if output_text else outcome
+        outcomes.append((str(job_id), str(module), outcome))
+        if outcome != "killed":
             survivors.append(
-                (str(module), int(row), str(operator), str(definition), str(diff or ""))
+                (str(module), int(row), str(operator), str(definition), str(diff or ""), reason)
             )
     return outcomes, survivors
 
@@ -137,7 +177,7 @@ def _score(counts: dict[str, int]) -> float:
 
 def _run_module(
     module: str, temp_root: Path, session: Path
-) -> tuple[dict[str, int], list[tuple[str, int, str, str, str]]]:
+) -> tuple[dict[str, int], list[tuple[str, int, str, str, str, str]]]:
     config = _write_config(temp_root, module, MODULE_TESTS[module])
     baseline = _run([str(COSMIC_RAY), "baseline", str(config)], cwd=temp_root)
     if baseline.returncode != 0:
@@ -149,7 +189,8 @@ def _run_module(
         sys.stderr.write(init.stdout + init.stderr)
         raise SystemExit(f"{module}: cosmic-ray init başarısız")
 
-    _filter_mutants(session, module)
+    before, after = _filter_mutants(session, module)
+    print(f"{module}: work_items {before} → {after} (filtrelenen {before - after})")
     result = _run([str(COSMIC_RAY), "exec", str(config), str(session)], cwd=temp_root)
     if result.returncode != 0:
         sys.stderr.write(result.stdout + result.stderr)
@@ -158,15 +199,18 @@ def _run_module(
     outcomes, survivors = _collect(session)
     con = sqlite3.connect(session)
     try:
-        expected = con.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]
+        expected = {row[0] for row in con.execute("SELECT job_id FROM work_items")}
     finally:
         con.close()
-    if not outcomes or len(outcomes) != expected:
+    actual = {job_id for job_id, _, _ in outcomes}
+    if actual != expected:
         raise SystemExit(
-            f"{module}: work_results {len(outcomes)} / work_items {expected} — eksik sonuç"
+            f"{module}: work_results/work_items job_id kümesi uyuşmuyor "
+            f"({len(actual)}/{len(expected)}; eksik {len(expected - actual)}, "
+            f"fazla {len(actual - expected)}) — eksik sonuç"
         )
     counts: dict[str, int] = {}
-    for _, outcome in outcomes:
+    for _, _, outcome in outcomes:
         counts[outcome] = counts.get(outcome, 0) + 1
     return counts, survivors
 
@@ -189,7 +233,7 @@ def main() -> int:
     parser.add_argument(
         "--show-survivors",
         action="store_true",
-        help="hayatta kalan mutantların konumunu ve diff'ini yaz",
+        help="öldürülmeyen mutantların (survived/timeout/incompetent) konum, diff ve nedeni",
     )
     args = parser.parse_args()
 
@@ -200,7 +244,7 @@ def main() -> int:
     temp_root = Path(tempfile.mkdtemp(prefix="dataprophet-mut-"))
     totals: dict[str, int] = {}
     module_counts: dict[str, dict[str, int]] = {}
-    all_survivors: list[tuple[str, int, str, str, str]] = []
+    all_survivors: list[tuple[str, int, str, str, str, str]] = []
     try:
         _prepare_tree(temp_root)
         for module in modules:
@@ -234,9 +278,9 @@ def main() -> int:
         f"{totals.get('incompetent', 0):>8} {total_score:>6.1f}%"
     )
     if args.show_survivors and all_survivors:
-        print("\nHayatta kalanlar:")
-        for module, row, operator, definition, diff in all_survivors:
-            print(f"  {module}:{row} {definition} [{operator}]")
+        print("\nÖldürülmeyen mutantlar (survived/timeout/incompetent):")
+        for module, row, operator, definition, diff, reason in all_survivors:
+            print(f"  {module}:{row} {definition} [{operator}] — {reason.splitlines()[0]}")
             for line in diff.splitlines():
                 if line.startswith(("+++", "---")):
                     continue

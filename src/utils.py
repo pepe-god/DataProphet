@@ -50,6 +50,17 @@ def restrict_file(path: str | Path) -> None:
         os.chmod(path, 0o600)
 
 
+def _open_owner_only(path: str | Path, flags: int) -> int:
+    """Dosyayı 0600 açar; umask ne olursa olsun izni sabitler."""
+    fd = os.open(path, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
 def safe_filename(name: str) -> str:
     """Dosya adında yol ayırıcı/denetim karakterlerini `_` ile değiştirir."""
     cleaned = _UNSAFE_FILENAME.sub("_", str(name)).strip()
@@ -59,7 +70,7 @@ def safe_filename(name: str) -> str:
 def _reserve(path: Path) -> bool:
     """Atomik olarak boş dosya ayırır; ad mevcutsa False döner."""
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = _open_owner_only(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
     except FileExistsError:
         return False
     os.close(fd)
@@ -117,12 +128,10 @@ def format_criteria(conditions: dict[str, str], *, allowed: Container[str] | Non
 def write_metadata(filename: str | Path, metadata: dict) -> None:
     """Metadata'yı CSV'nin yanına `k\\tv` satırlarıyla yazar."""
     meta_path = Path(f"{filename}.meta.txt")
-    fd = os.open(meta_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = _open_owner_only(meta_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
     with os.fdopen(fd, "w", encoding="utf-8") as meta:
-        os.fchmod(meta.fileno(), 0o600)
         for key, value in metadata.items():
             meta.write(f"{key}\t{value}\n")
-    restrict_file(meta_path)
 
 
 def write_csv(
@@ -137,9 +146,8 @@ def write_csv(
     path = Path(filename)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = _open_owner_only(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-            os.fchmod(handle.fileno(), 0o600)
             writer = csv.writer(handle)
             writer.writerow(header)
             writer.writerows(rows)

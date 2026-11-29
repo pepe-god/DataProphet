@@ -411,3 +411,38 @@ D1 → port
   - kabul: uv run python -c "from pathlib import Path; s=Path('src/old101/ui.py').read_text(); assert 'Geniş Tarama' in s and 'Satır sınırı' in s"
   - bağımlı: #55c, #64
   - kanıt: kabul exit=0. Aynı birleşik tur: 331 test OK (2 skip), kapsam TOPLAM %99 (1059 stmt, 280 dal), mutasyon TOPLAM %93.0 (574/617, eşik 85 — GEÇTİ); `uv run ruff check .`, `uv run ruff format --check .` (33 dosya), `uv run ty check src`, `uv run python scripts/docs_check.py` exit=0.
+
+## #70–#77 — test kalitesi bulgularının uygulanması (2026-11-29)
+
+- [x] #70 GUI yaşam döngüsü tek kaynak: `BaseApp` içinde `_confirming`, `_begin_confirm()`, `_release_confirm()`, `_begin_job()`; `_finish_job()` son işte idle yapsın; `DataProphetApp` / `Old101App` kopya guard ve idle bloklarını kaldırsın. Confirm sonrası latch temizliği, confirm sırasında `_busy` uyarısı, aynı CSV yolu cache'i ve üst üste 2 iş testleri eklensin.
+  - kabul: `uv run python -c "from src.gui import BaseApp, DataProphetApp; from src.old101.ui import Old101App; assert all(hasattr(BaseApp,n) for n in ('_begin_confirm','_release_confirm','_begin_job','_finish_job')) and '_confirming' not in DataProphetApp.__dict__ and '_confirming' not in Old101App.__dict__" && uv run python -m unittest tests.test_gui`
+  - bağımlı: #58
+  - kanıt: kabul exit=0; `tests.test_gui` 51 test OK; latch/busy/CSV-cache/çakışan iş testleri eklendi; iki uygulama da aynı BaseApp sözleşmesini kullanıyor.
+- [x] #71 SQL alan adı ve satır sınırı sertleştirme: `build_query_condition` alan adını doğrulasın, `build_conditions(allowed=None)` güvenli olsun; `SearchService.search` `limit <= 0` değerini `None` say-sın; ölü `BaseService._write_metadata` ve kullanılmayan import silinsin; PII log testi tüm `search()` yolunu koşsun; `GsmStore` SQL sabitleri ve boş sonuç cache'i test edilsin.
+  - kabul: `uv run python -c "from src.services.base import build_conditions; import unittest; t=unittest.TestCase(); t.assertRaises(ValueError, build_conditions, {'AD OR 1=1 --':'x'})" && uv run python -m unittest tests.test_services tests.test_search tests.test_gsm`
+  - bağımlı: #66
+  - kanıt: kabul exit=0; `tests.test_services tests.test_search tests.test_gsm` 91 test OK (2 canlı skip); `build_conditions({'AD OR 1=1 --':'x'})` artık ValueError; limit 0/negatif None; PII testi tüm `search()` yolunda.
+- [x] #72 Havuz yaşam döngüsü: `_get_config` `(config, path)` çifti döndürsün, `get_pool` anahtarını aynı path'ten türetsin; `_close_pool` callable kontrolü yapsın; `closeall` config alanlarını `_config_lock` altında temizlesin; bozuk INI, closeall fallback, gerçek 2 thread race ve path değişimi testleri eklensin.
+  - kabul: `uv run python -m unittest tests.test_database`
+  - bağımlı: #42
+  - kanıt: kabul exit=0; `tests.test_database` 30 test OK; bozuk INI, `_remove_connections` fallback', non-callable closeall, barrier'lı 2 thread ve b.ini→a.ini testleri eklendi.
+- [x] #73 Dosya izni tek kaynak: `src/utils.py` içinde `_open_owner_only` yardımcısı; `_reserve` / `write_metadata` / `write_csv` aynı yolu kullansın; `write_csv` metadata-factory hatası ve eski `.meta.txt` temizliği test edilsin.
+  - kabul: `uv run python -m unittest tests.test_utils`
+  - bağımlı: #57
+  - kanıt: kabul exit=0; `tests.test_utils` 50 test OK; 0600 açma tek yardımcıda; metadata-factory hatası ve eski yan dosya temizliği doğrulandı.
+- [x] #74 Aile servisi: `get_full_person` ile `_resolve_person` materializasyonu tek `_materialize_one` içinde; GSM/address hatalarında geniş `except Exception` yalnız `QueryError` yakalasın; `generate_tree` hata yayılımı, kısmi CSV temizliği, `_add_extended` argümanları ve `get_relatives` SQL/param testleri eklensin.
+  - kabul: `uv run python -m unittest tests.test_family`
+  - bağımlı: #62
+  - kanıt: kabul exit=0; `tests.test_family` 56 test OK; `_materialize_one` tek kaynak; `generate_tree` hata yayılımı + CSV temizliği ve ebeveyn bazlı `_add_extended` argümanları test edildi.
+- [x] #75 old101 servis/UI: iki cursor oluşturumu try/finally içine, anne/baba TC doğrulaması, `family_tree` traversal `_relatives()` üreticisine; yeni `BaseApp` sözleşmesine uyum; UI için kilit/latch/destroy testleri, cursor sızıntısı ve ebeveyn TC testleri.
+  - kabul: `uv run python -m unittest tests.test_old101`
+  - bağımlı: #70
+  - kanıt: kabul exit=0; `tests.test_old101` 50 test OK; cursor sızıntısı, ebeveyn TC doğrulaması, `_relatives()` ve UI latch/busy/destroy testleri eklendi; 17 satır korundu.
+- [x] #76 QA kapıları: `src/old101/ui.py` coverage omit'inden çıkarılsın; `MODULE_TESTS` / `MODULE_FUNCTIONS` old101 UI + GUI davranış metotlarını kapsasın; hayatta kalan tüm non-killed sonuçlar raporlansın ve job_id küresi doğrulansın; CI modül bazlı coverage eşiği ve skip sayısı doğrulaması; `docs_check.main()` çıkış kodu ve eski Tk dönemi muafiyeti testleri.
+  - kabul: `uv run python -c "import tomllib; o=tomllib.load(open('pyproject.toml','rb'))['tool']['coverage']['run']['omit']; assert 'src/old101/ui.py' not in o" && grep -q 'src/old101/ui.py' scripts/mutation.py && uv run python -m unittest tests.test_docs_check && uv run python scripts/docs_check.py`
+  - bağımlı: #70, #75
+  - kanıt: kabul exit=0; `tests.test_docs_check` 18 test OK, `scripts/docs_check.py` OK; coverage kapsamı 10 modüle çıktı; mutasyon 10 modül, TOPLAM %89.0 (657 öldürülen / 51 hayatta / 30 timeout, eşik 85 — GEÇTİ); yeni ölçülen `src/gui.py` %74 ve `src/old101/ui.py` %61 — skor düşüşü gerçek kapsam boşluklarını gösteriyor.
+- [x] #77 Test helper tek kaynak: `_runtime` üç kopyası `tests/__init__.py`'ye, search patch context dört kopya tek contextmanager'a, family patch bloğu `_patch_tree_parts`'a, old101 pagination üç kopya `_pages`'e, DB pool patch yedi kopya `_patch_pool`'a indirgensin; tautoloji ve assertion'sız testler davranış testiyle değiştirilsin.
+  - kabul: `uv run python -m unittest tests.test_utils tests.test_models tests.test_paths tests.test_family tests.test_services tests.test_search tests.test_database tests.test_gui tests.test_old101`
+  - bağımlı: #70, #71, #72, #73, #74, #75, #76
+  - kanıt: kabul exit=0; ilgili 9 test modülü toplu turda 376 test OK (2 skip); `_runtime`, `patched_search`, `_patch_tree_parts`, `_pages`, `_patch_pool` tek kaynak; tautolojik sabit/path/header testleri davranış testlerine çevrildi.
