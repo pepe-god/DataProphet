@@ -613,6 +613,20 @@ class TestLifecycle(GuiTestCase):
             app.run(host="0.0.0.0", port=9000, show=False)
         self.assertEqual(ui_run.call_args.kwargs["host"], "0.0.0.0")
 
+    async def test_remote_host_rejects_non_exact_opt_in_values(self):
+        for value in ("0", "false", "", "01", " 1"):
+            with self.subTest(value=value):
+                app = self.make_app()
+                env = {"DATAPROPHET_ALLOW_REMOTE": value}
+                with (
+                    patch.dict("os.environ", env, clear=True),
+                    patch("src.gui.app.on_shutdown"),
+                    patch("src.gui.ui.run") as ui_run,
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "DATAPROPHET_ALLOW_REMOTE"):
+                        app.run(host="0.0.0.0", port=9000, show=False)
+                    ui_run.assert_not_called()
+
     async def test_root_factory_creates_independent_controllers(self):
         app = self.make_app()
         with patch("src.gui.ui.run") as ui_run, patch("src.gui.app.on_shutdown") as shutdown:

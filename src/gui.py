@@ -172,7 +172,7 @@ class BaseApp:
         raise NotImplementedError
 
     def run(self, *, host: str = "127.0.0.1", port: int | None = None, show: bool = True) -> None:
-        if host not in LOOPBACK_HOSTS and not os.environ.get(ALLOW_REMOTE_ENV):
+        if host not in LOOPBACK_HOSTS and os.environ.get(ALLOW_REMOTE_ENV) != "1":
             raise RuntimeError(
                 f"Uzak erişim için {ALLOW_REMOTE_ENV}=1 gerekli; "
                 "uygulama kimlik doğrulaması içermez."
