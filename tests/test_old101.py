@@ -1,4 +1,5 @@
 import asyncio
+import os
 import subprocess
 import sys
 import unittest
@@ -19,6 +20,7 @@ from src.old101.service import (
     read_config,
 )
 from src.old101.ui import DEFAULT_RESULT_LIMIT, STATUS_READY, Old101App
+from src.paths import CONFIG_ENV
 from src.services.gsm import GsmStore
 from src.utils import write_csv
 
@@ -185,6 +187,13 @@ class ConfigTestCase(unittest.TestCase):
         with self.assertRaises(Old101Error):
             read_config(self.config_path)
 
+    def test_env_override_is_used(self):
+        self.write(CONFIG_TEXT)
+        with patch.dict(os.environ, {"DATAPROPHET_CONFIG": str(self.config_path)}):
+            main, gsm = read_config()
+        self.assertEqual(main["database"], "101m")
+        self.assertEqual(gsm["database"], "140gsm")
+
 
 class ServiceTestCase(unittest.TestCase):
     def setUp(self):
@@ -197,6 +206,10 @@ class ServiceTestCase(unittest.TestCase):
         self.config_patch = patch.object(old_service, "CONFIG_PATH", self.config_path)
         self.index_patch.start()
         self.config_patch.start()
+        self.env_patch = patch.dict(os.environ)
+        self.env_patch.start()
+        os.environ.pop(CONFIG_ENV, None)
+        self.addCleanup(self.env_patch.stop)
         self.addCleanup(self.index_patch.stop)
         self.addCleanup(self.config_patch.stop)
 
@@ -374,7 +387,7 @@ class ServiceTestCase(unittest.TestCase):
         self.assertEqual(len(text.splitlines()), 7)
         queries = [q for q, _ in self.db.connections[0].cursors[0].executed]
         self.assertTrue(any("LEFT(DOGUMTARIHI, 4) = %s" in q for q in queries))
-        self.assertTrue(any("ANNEADI LIKE %s ESCAPE" in q for q in queries))
+        self.assertTrue(any("ANNEADI LIKE %s ESCAPE '\\\\'" in q for q in queries))
         self.assertEqual(len([q for q in queries if "LIMIT %s OFFSET %s" in q]), 2)
 
     def test_search_limit_page_boundaries(self):
@@ -682,13 +695,13 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
         app = self.make_app(service=service)
         app._set_busy()
         await app._run_family(VALID_TC)
-        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "boom"))
+        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "RuntimeError"))
         self.assertTrue(app.family_button.enabled)
         self.assertTrue(app.search_button.enabled)
         self.assertEqual(app.status_label.text, STATUS_READY)
         app._set_busy()
         await app._run_search({"Adı": "Ali"})
-        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "search boom"))
+        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "RuntimeError"))
         self.assertTrue(app.family_button.enabled)
         self.assertTrue(app.search_button.enabled)
         self.assertEqual(app.status_label.text, STATUS_READY)

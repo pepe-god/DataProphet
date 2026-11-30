@@ -7,7 +7,7 @@ from typing import ClassVar
 
 import mysql.connector.pooling
 
-from .paths import CONFIG_PATH
+from .paths import CONFIG_ENV, CONFIG_PATH
 from .utils import INT_PARAMS as INT_PARAMS
 from .utils import coerce_ints
 
@@ -21,7 +21,7 @@ class ConfigError(RuntimeError):
 
 def _config_path() -> str:
     """Etkin yapılandırma dosyası yolu (DATAPROPHET_CONFIG ile değiştirilebilir)."""
-    return os.environ.get("DATAPROPHET_CONFIG", str(CONFIG_PATH))
+    return os.environ.get(CONFIG_ENV, str(CONFIG_PATH))
 
 
 def _load_config(path: str) -> configparser.ConfigParser:

@@ -4,6 +4,9 @@ from pathlib import Path
 PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_DIR.parent
 CONFIG_PATH = PACKAGE_DIR / "config.ini"
+
+CONFIG_ENV = "DATAPROPHET_CONFIG"
+ALLOW_REMOTE_ENV = "DATAPROPHET_ALLOW_REMOTE"
 INDEX_DIR = PROJECT_ROOT / "index"
 
 

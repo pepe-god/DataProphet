@@ -366,7 +366,7 @@ class TestBuildQueryCondition(unittest.TestCase):
         )
 
     def test_wildcard_uses_like(self):
-        self.assertEqual(build_query_condition("AD", "MEH%"), "AD LIKE %s ESCAPE '\\'")
+        self.assertEqual(build_query_condition("AD", "MEH%"), "AD LIKE %s ESCAPE '\\\\'")
 
     def test_like_meta_characters_are_escaped(self):
         self.assertEqual(like_param("%ali_"), "%ali\\_")
@@ -499,7 +499,7 @@ class TestBuildConditions(unittest.TestCase):
             allowed={"AD", "SOYAD"},
             skip_empty=True,
         )
-        self.assertEqual(clauses, ["AD LIKE %s ESCAPE '\\'"])
+        self.assertEqual(clauses, ["AD LIKE %s ESCAPE '\\\\'"])
         self.assertEqual(params, ["%ali\\_"])
 
     def test_parent_criteria_matches_person_wrapper(self):

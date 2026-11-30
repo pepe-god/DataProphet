@@ -3,7 +3,7 @@ import logging
 from nicegui import ui
 from nicegui.elements.input import Input
 
-from ..gui import STATUS_READY, BaseApp, Dialogs, IoRunner
+from ..gui import STATUS_READY, BaseApp, Dialogs, IoRunner, _basename, _public_result
 from ..utils import is_valid_tc
 from .service import SEARCH_FIELDS, Old101Service
 
@@ -125,11 +125,13 @@ class Old101App(BaseApp):
     async def _run_family(self, tc: str) -> None:
         try:
             message, count = await self._io_runner(self.service.family_tree, tc)
+            message = _public_result(message)
             if count:
                 message = f"{count} kayıt yazıldı.\n{message}"
             self._notify("info", "Başarılı", message)
         except Exception as exc:
-            self._notify("error", "Hata", str(exc))
+            logging.exception("Soy ağacı hatası")
+            self._notify("error", "Hata", exc.__class__.__name__)
         finally:
             self._finish_job()
 
@@ -141,10 +143,12 @@ class Old101App(BaseApp):
             self._notify(
                 "info",
                 "Bilgi",
-                f"Sonuçlar {path} dosyasına yazıldı.\nToplam kayıt: {count}\nSüre: {duration:.2f}s",
+                f"Sonuçlar {_basename(path)} dosyasına yazıldı.\n"
+                f"Toplam kayıt: {count}\nSüre: {duration:.2f}s",
             )
         except Exception as exc:
-            self._notify("error", "Hata", str(exc))
+            logging.exception("Arama hatası")
+            self._notify("error", "Hata", exc.__class__.__name__)
         finally:
             self._finish_job()
 

@@ -28,7 +28,8 @@ def build_query_condition(field: str, value: str) -> str:
     if field == "DOGUMTARIHI" and len(value) == 4 and value.isdigit():
         return "LEFT(DOGUMTARIHI, 4) = %s"
     if "%" in value:
-        return f"{field} LIKE %s ESCAPE '\\'"
+        # SQL tarafında ESCAPE '\\' görünmesi için Python'da dört ters eğik çizgi kullanılır.
+        return f"{field} LIKE %s ESCAPE '\\\\'"
     return f"{field} = %s"
 
 

@@ -1,5 +1,6 @@
 import configparser
 import logging
+import os
 import time
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
@@ -8,7 +9,7 @@ from typing import Any
 
 import mysql.connector
 
-from ..paths import CONFIG_PATH, INDEX_DIR, ensure_index_dir
+from ..paths import CONFIG_ENV, CONFIG_PATH, INDEX_DIR, ensure_index_dir
 from ..services.base import WHERE_PARENTS, build_conditions, parent_criteria
 from ..services.gsm import GsmStore
 from ..utils import INT_PARAMS as INT_PARAMS
@@ -67,7 +68,7 @@ class Old101Error(RuntimeError):
 
 def read_config(path: Path | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """`OLD101` (yoksa `DATABASE`) ve `GSMDATA` bölümlerini döner."""
-    config_path = path or CONFIG_PATH
+    config_path = path or os.environ.get(CONFIG_ENV, str(CONFIG_PATH))
     parser = configparser.ConfigParser(interpolation=None)
     try:
         with open(config_path, encoding="utf-8") as handle:

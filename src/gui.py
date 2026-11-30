@@ -1,7 +1,10 @@
+import logging
+import os
 import re
 import secrets
 from collections.abc import Awaitable, Callable
 from typing import Literal, Protocol
+from urllib.parse import unquote
 from weakref import WeakSet
 
 from nicegui import app, run, ui
@@ -12,7 +15,7 @@ from nicegui.elements.link import Link
 
 from .database import DatabaseProvider
 from .models import SEARCH_FIELDS_MAP
-from .services.base import QueryError
+from .paths import ALLOW_REMOTE_ENV
 from .services.family import FamilyService
 from .services.search import SearchService
 from .utils import is_valid_tc
@@ -21,6 +24,21 @@ STATUS_READY = "Hazır"
 DEFAULT_RESULT_LIMIT = 500_000
 SEARCH_HINT = "İpucu: Kriter veya satır sınırı alanında Enter ile aramayı başlatın."
 FAMILY_HINT = "İpucu: TC alanında Enter ile soy ağacını çıkarın."
+
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def _basename(path: str) -> str:
+    return path.rsplit("/", 1)[-1]
+
+
+def _public_result(message: str) -> str:
+    """Kaydedildi mesajındaki mutlak yolu dosya adına indirger."""
+    prefix = "Kaydedildi: "
+    if message.startswith(prefix):
+        return f"{prefix}{_basename(message[len(prefix) :])}"
+    return message
+
 
 IoRunner = Callable[..., Awaitable]
 NotifyLevel = Literal["positive", "negative", "warning", "info", "ongoing"]
@@ -154,6 +172,11 @@ class BaseApp:
         raise NotImplementedError
 
     def run(self, *, host: str = "127.0.0.1", port: int | None = None, show: bool = True) -> None:
+        if host not in LOOPBACK_HOSTS and not os.environ.get(ALLOW_REMOTE_ENV):
+            raise RuntimeError(
+                f"Uzak erişim için {ALLOW_REMOTE_ENV}=1 gerekli; "
+                "uygulama kimlik doğrulaması içermez."
+            )
         clients: WeakSet[BaseApp] = WeakSet()
 
         def shutdown() -> None:
@@ -315,6 +338,12 @@ class DataProphetApp(BaseApp):
     def _hide_csv_link(self) -> None:
         if self.result_link is not None:
             self.result_link.set_visibility(False)
+        self._release_csv_routes()
+
+    def _release_csv_routes(self) -> None:
+        for url in self._csv_urls.values():
+            app.remove_route(unquote(url))
+        self._csv_urls.clear()
 
     async def _run_search(self, conds: dict[str, str], limit: int | None = DEFAULT_RESULT_LIMIT):
         self._hide_csv_link()
@@ -322,15 +351,13 @@ class DataProphetApp(BaseApp):
             path, count, duration = await self._io_runner(
                 self.search_service.search, conds, limit=limit
             )
-            msg = f"{count} kayıt bulundu.\nSüre: {duration:.2f}s\nDosya: {path}"
+            msg = f"{count} kayıt bulundu.\nSüre: {duration:.2f}s\nDosya: {_basename(path)}"
             if count >= 500_000:
                 msg += "\n\nDikkat: büyük sonuç kümesi, görüntüleme yavaş olabilir."
             self._notify("info", "Tamamlandı", msg)
         except Exception as exc:
-            detail = str(exc)
-            if isinstance(exc, QueryError):
-                detail = detail.split("Sorgu:", 1)[0].strip() or "Sorgu hatası"
-            self._notify("error", "Hata", f"Arama hatası: {detail}")
+            logging.exception("Arama hatası")
+            self._notify("error", "Hata", f"Arama hatası: {exc.__class__.__name__}")
         else:
             self._offer_csv(path)
         finally:
@@ -340,7 +367,7 @@ class DataProphetApp(BaseApp):
         """Başarılı aramanın CSV'sini tarayıcıda açılabilir bağlantı olarak sunar."""
         if self._closed or self.result_link is None:
             return
-        filename = path.rsplit("/", 1)[-1]
+        filename = _basename(path)
         url = self._csv_urls.get(path)
         if url is None:
             url = app.add_static_file(
@@ -358,14 +385,16 @@ class DataProphetApp(BaseApp):
         self._hide_csv_link()
         try:
             result = await self._io_runner(self.family_service_factory().generate_tree, tc)
-            self._notify("info", "Sonuç", result)
+            self._notify("info", "Sonuç", _public_result(result))
         except Exception as exc:
-            self._notify("error", "Hata", f"Soy ağacı hatası: {exc}")
+            logging.exception("Soy ağacı hatası")
+            self._notify("error", "Hata", f"Soy ağacı hatası: {exc.__class__.__name__}")
         finally:
             self._finish_job()
 
     def destroy(self) -> None:
         super().destroy()
+        self._release_csv_routes()
         DatabaseProvider.closeall()
 
     def _new_client_app(self) -> DataProphetApp:

@@ -346,7 +346,7 @@ class TestFamilyClick(GuiTestCase):
         app.family_entry.value = f" {VALID_TC} "
         await app._on_family_click()
         self.family_service.generate_tree.assert_called_once_with(VALID_TC)
-        self.assertEqual(self.dialogs.messages[-1], ("info", "Sonuç", "Kaydedildi: /tmp/a.csv"))
+        self.assertEqual(self.dialogs.messages[-1], ("info", "Sonuç", "Kaydedildi: a.csv"))
         self.assertFalse(app._busy)
 
     async def test_family_enter_wires_guarded_click(self):
@@ -376,7 +376,8 @@ class TestRunSearch(GuiTestCase):
         self.assertEqual((level, title), ("info", "Tamamlandı"))
         self.assertIn("3 kayıt bulundu.", msg)
         self.assertIn("Süre: 1.50s", msg)
-        self.assertIn("/tmp/out.csv", msg)
+        self.assertIn("Dosya: out.csv", msg)
+        self.assertNotIn("/tmp", msg)
         self.assertNotIn("Dikkat", msg)
         self.assertEqual(app.status_label.text, STATUS_READY)
         self.assertTrue(app.search_button.enabled)
@@ -406,7 +407,21 @@ class TestRunSearch(GuiTestCase):
         self.assertIn("out.csv", link.text)
         level, title, msg = self.dialogs.messages[-1]
         self.assertEqual((level, title), ("info", "Tamamlandı"))
-        self.assertIn("Dosya: /tmp/out.csv", msg)
+        self.assertIn("Dosya: out.csv", msg)
+
+    async def test_hiding_link_revokes_static_route(self):
+        url = "/csv/tok/out.csv"
+        with (
+            patch("src.gui.app.add_static_file", return_value=url),
+            patch("src.gui.app.remove_route") as remove_route,
+        ):
+            app = self.make_app()
+            app._active_jobs = 1
+            await app._run_search({"AD": "A"})
+            remove_route.assert_not_called()
+            app._hide_csv_link()
+        remove_route.assert_called_once_with(url)
+        self.assertEqual(app._csv_urls, {})
 
     async def test_csv_link_failure_does_not_mask_success(self):
         with patch("src.gui.app.add_static_file", side_effect=RuntimeError("route yok")):
@@ -437,14 +452,14 @@ class TestRunSearch(GuiTestCase):
             app._active_jobs = 1
             await app._run_search({"AD": "B"})
         self.assertFalse(app.result_link.visible)
-        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Arama hatası: boom"))
+        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Arama hatası: RuntimeError"))
 
     async def test_query_error_hides_sql_detail(self):
         self.search = Mock(search=Mock(side_effect=QueryError("Bağlantı yok\nSorgu: SECRET")))
         app = self.make_app(search=self.search)
         app._active_jobs = 1
         await app._run_search({"AD": "A"})
-        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Arama hatası: Bağlantı yok"))
+        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Arama hatası: QueryError"))
         self.assertFalse(app._busy)
 
     async def test_generic_error_is_visible(self):
@@ -452,7 +467,7 @@ class TestRunSearch(GuiTestCase):
         app = self.make_app(search=self.search)
         app._active_jobs = 1
         await app._run_search({"AD": "A"})
-        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Arama hatası: boom"))
+        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Arama hatası: RuntimeError"))
 
 
 class TestRunFamily(GuiTestCase):
@@ -460,7 +475,7 @@ class TestRunFamily(GuiTestCase):
         app = self.make_app()
         app._active_jobs = 1
         await app._run_family(VALID_TC)
-        self.assertEqual(self.dialogs.messages[-1], ("info", "Sonuç", "Kaydedildi: /tmp/a.csv"))
+        self.assertEqual(self.dialogs.messages[-1], ("info", "Sonuç", "Kaydedildi: a.csv"))
         self.assertEqual(app.status_label.text, STATUS_READY)
         self.assertTrue(app.family_button.enabled)
 
@@ -469,7 +484,9 @@ class TestRunFamily(GuiTestCase):
         app = self.make_app(family=self.family)
         app._active_jobs = 1
         await app._run_family(VALID_TC)
-        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Soy ağacı hatası: yok"))
+        self.assertEqual(
+            self.dialogs.messages[-1], ("error", "Hata", "Soy ağacı hatası: RuntimeError")
+        )
         self.assertFalse(app._busy)
 
     async def test_family_run_hides_previous_csv_link(self):
@@ -541,6 +558,19 @@ class TestLifecycle(GuiTestCase):
         add_static.assert_not_called()
         self.assertFalse(app.result_link.visible)
 
+    async def test_destroy_revokes_csv_routes(self):
+        url = "/csv/tok/out.csv"
+        with (
+            patch("src.gui.app.add_static_file", return_value=url),
+            patch("src.gui.app.remove_route") as remove_route,
+            patch("src.gui.DatabaseProvider.closeall"),
+        ):
+            app = self.make_app()
+            app._active_jobs = 1
+            await app._run_search({"AD": "A"})
+            app.destroy()
+        remove_route.assert_called_once_with(url)
+
     async def test_run_starts_server_and_registers_shutdown(self):
         app = self.make_app()
         with patch("src.gui.app.on_shutdown") as on_shutdown, patch("src.gui.ui.run") as ui_run:
@@ -561,6 +591,27 @@ class TestLifecycle(GuiTestCase):
             (kwargs["host"], kwargs["port"], kwargs["show"], kwargs["reload"]),
             ("127.0.0.1", 9000, False, False),
         )
+
+    async def test_remote_host_requires_explicit_opt_in(self):
+        app = self.make_app()
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("src.gui.app.on_shutdown"),
+            patch("src.gui.ui.run") as ui_run,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "DATAPROPHET_ALLOW_REMOTE"):
+                app.run(host="0.0.0.0", port=9000, show=False)
+            ui_run.assert_not_called()
+
+    async def test_remote_host_allowed_with_opt_in(self):
+        app = self.make_app()
+        with (
+            patch.dict("os.environ", {"DATAPROPHET_ALLOW_REMOTE": "1"}),
+            patch("src.gui.app.on_shutdown"),
+            patch("src.gui.ui.run") as ui_run,
+        ):
+            app.run(host="0.0.0.0", port=9000, show=False)
+        self.assertEqual(ui_run.call_args.kwargs["host"], "0.0.0.0")
 
     async def test_root_factory_creates_independent_controllers(self):
         app = self.make_app()
@@ -694,14 +745,18 @@ class TestSearchLifecycle(GuiTestCase):
 
 
 class TestJobOverlap(GuiTestCase):
-    async def test_same_csv_path_reuses_static_route(self):
-        with patch("src.gui.app.add_static_file", return_value="/csv/tok/out.csv") as add_static:
+    async def test_new_search_revokes_previous_route(self):
+        with (
+            patch("src.gui.app.add_static_file", return_value="/csv/tok/out.csv") as add_static,
+            patch("src.gui.app.remove_route") as remove_route,
+        ):
             app = self.make_app()
             app._active_jobs = 1
             await app._run_search({"AD": "A"})
             app._active_jobs = 1
             await app._run_search({"AD": "B"})
-        add_static.assert_called_once()
+        self.assertEqual(add_static.call_count, 2)
+        remove_route.assert_called_once_with("/csv/tok/out.csv")
         self.assertTrue(app.result_link.visible)
         self.assertEqual(app.result_link.props["href"], "/csv/tok/out.csv")
 

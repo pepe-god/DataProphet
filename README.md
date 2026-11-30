@@ -21,11 +21,11 @@ Tarayıcı otomatik açılmazsa `http://localhost:8080` adresine gidin.
 
 1. "Gelişmiş Arama" sekmesinde en az bir kriter girin; "Satır sınırı" varsayılan `500.000`.
 2. "ARAMAYI BAŞLAT"a basın; `%` veya sınırsız arama için gelen onayı okuyun.
-3. Sonucu bildirimdeki `Dosya:` satırından okuyun; burada proje köküne göre tam yol yazılır (`…/index/search_<zaman>.csv`). Kayıt sayısı ve süre de bildirimde.
+3. Sonucu bildirimdeki `Dosya:` satırından okuyun; yalnızca dosya adı gösterilir (`search_<zaman>.csv`), tam yol sunucu log'undadır. Kayıt sayısı ve süre de bildirimde.
 
-`uv run old101` 101 uygulamasını `http://localhost:8081` portunda başlatır. Her iki uygulama varsayılan olarak `127.0.0.1`'e bağlanır; uzak erişim için `run(host=...)` açıkça verilmelidir. Port değiştirmek için `DataProphetApp().run(port=...)` / `Old101App().run(port=...)` kullanın.
+`uv run old101` 101 uygulamasını `http://localhost:8081` portunda başlatır. Her iki uygulama varsayılan olarak `127.0.0.1`'e bağlanır; uzak erişim için `run(host=...)` açıkça verilmeli ve `DATAPROPHET_ALLOW_REMOTE=1` tanımlanmalıdır (uygulama kimlik doğrulaması içermez). Port değiştirmek için `DataProphetApp().run(port=...)` / `Old101App().run(port=...)` kullanın.
 
-`src/config.ini` git'e girmez; beş bölüm (`DATABASE`, `FULLDATA`, `GSMDATA`, `ADRESSDATA`, `OLD101`) aynı sunucuyu farklı veritabanlarıyla gösterir. `OLD101` bölümü `101m`'ye işaret eder (yoksa `DATABASE` kullanılır); örnek dosya `port = 3307`, `charset = utf8mb4`, `connect_timeout = 10` ve `read_timeout = 600` ile gelir. Dosya izni `0600` olmalı (`chmod 600 src/config.ini`).
+`src/config.ini` git'e girmez; beş bölüm (`DATABASE`, `FULLDATA`, `GSMDATA`, `ADRESSDATA`, `OLD101`) aynı sunucuyu farklı veritabanlarıyla gösterir. `OLD101` bölümü `101m`'ye işaret eder (yoksa `DATABASE` kullanılır); örnek dosya `port = 3307`, `charset = utf8mb4`, `connect_timeout = 10` ve `read_timeout = 600` ile gelir. Dosya izni `0600` olmalı (`chmod 600 src/config.ini`). `DATAPROPHET_CONFIG` ortam değişkeni yapılandırma dosyası yolunu geçersiz kılar; her iki uygulama aynı yolu kullanır.
 
 ## Yerel veritabanı
 
