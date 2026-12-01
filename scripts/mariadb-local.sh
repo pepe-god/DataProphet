@@ -21,17 +21,16 @@ case "${1:-start}" in
       mariadb-install-db --datadir="$DATADIR" \
         --auth-root-authentication-method=normal --user="$(id -un)"
     fi
-    # db/ altındaki veritabanı dizinlerini datadir'e bağla (kopyalamadan)
-    if [ ! -d "$ROOT/db" ]; then
-      echo "db/ dizini yok; veri dizinlerini $ROOT/db altına koyun" >&2
-      exit 1
+    # Varsa repo altındaki db/ dizinlerini datadir'e bağla (kopyalamadan).
+    # Veritabanı dizinleri zaten $DATADIR içindeyse symlink atılmaz.
+    if [ -d "$ROOT/db" ]; then
+      shopt -s nullglob
+      for d in "$ROOT"/db/*/; do
+        name="$(basename "$d")"
+        [ -e "$DATADIR/$name" ] || [ -L "$DATADIR/$name" ] || ln -sfn "${d%/}" "$DATADIR/$name"
+      done
+      shopt -u nullglob
     fi
-    shopt -s nullglob
-    for d in "$ROOT"/db/*/; do
-      name="$(basename "$d")"
-      [ -L "$DATADIR/$name" ] || ln -sfn "${d%/}" "$DATADIR/$name"
-    done
-    shopt -u nullglob
     nohup mariadbd --datadir="$DATADIR" --port="$PORT" --socket="$SOCK" \
       --bind-address=127.0.0.1 --pid-file="$PIDFILE" >>"$LOG" 2>&1 &
     for _ in $(seq 1 60); do
