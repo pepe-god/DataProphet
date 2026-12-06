@@ -2,79 +2,91 @@
 
 ## Project Overview
 
-DataProphet is a NiceGUI web app for personal-record lookup. It queries MySQL/MariaDB (`109m` population, `101m` legacy, `140gsm`, `adresv2`) and exports results to CSV. Two GUI apps share one package: `src/main.py` (active DataProphet) and `src/old101/` (101 app, both NiceGUI, port 8080/8081). GPL-3.0, Python 3.15, uv-managed.
+- NiceGUI tabanlı tarayıcı uygulaması: MariaDB/MySQL'deki kişi, adres/GSM ve aile ağacı verilerini sorgular, sonuçları CSV'ye yazar.
+- İki GUI aynı paketi paylaşır: `data` (8080, `src/main.py`) ana uygulama; `old101` (8081, `src/old101/`) ayrı bir NiceGUI uygulaması. Tk/konsol GUI yok.
+- Veri hacimleri: `109m` ~108.57M satır, `140gsm` ~140.52M, `adresv2` ~82.32M; `101m` eski/101 uygulaması için. Yüksek hacim aramalarda `%` wildcard ve sınırsız mod farkında olun.
+- Python `>=3.15`, uv, `mysql-connector-python`, `nicegui`; GPL-3.0.
 
 ## Architecture & Data Flow
 
-- Entry: `src/main.py:main()` → logging setup → `DataProphetApp().run()` (`src/gui.py`) → `ui.run(root=app.build, port=8080)`.
-- GUI flow: `SEARCH_FIELDS_MAP` maps Turkish labels to DB columns. Async handlers `_on_search_click` / `_on_family_click` guard `_busy`, confirm wildcard/unlimited searches via `Dialogs`, increment `_active_jobs`, and await `run.io_bound` jobs (`_run_search` / `_run_family`). No `root.after` or `ThreadPoolExecutor`: await resumes on the UI event loop. `_finish_job()` calls `_set_idle()` on the last job; `destroy()` (registered via `app.on_shutdown`) sets `_closed` and calls `DatabaseProvider.closeall()`.
-- Service layer (`src/services/`): `BaseService` provides `_get_connection`, `execute_query`, `iter_query` (unbuffered cursor, `fetchmany(5000)`), `save_to_csv` (0600 create, sidecar metadata, cleanup on `BaseException`) and `_write_metadata` (`key<TAB>value` lines). `SearchService.search()` whitelists keys against `DB_FIELDS_LIST`, escapes LIKE meta, streams rows to `index/search_*.csv`, writes masked criteria + count + duration to `.meta.txt`, returns `(path, count, duration)`. `FamilyService.generate_tree()` composes `Person` records from three DB sections with `_person_cache` and batched address/GSM fetches, then writes `index/<AD>_<SOYAD>.csv`.
-- DB layer (`src/database.py`): `DatabaseProvider` caches pools by `(config_path, section)` behind double-checked locks; `DATAPROPHET_CONFIG` overrides the default `src/config.ini` and closes pools for the old path. `_close_pool()` prefers `closeall()`, falls back to `_remove_connections()` (real `mysql-connector` lacks `closeall()`).
-- 101 path: `src/old101/service.py` opens raw `mysql.connector` connections to `101m`/`140gsm` per operation and builds CSVs; `src/old101/ui.py` hosts the NiceGUI tabs on port 8081. It reuses `build_query_condition`, `like_param` and output utilities from the shared layer; no Tk code remains.
-
-Data flow: GUI entry → service → pooled DB connection → batched cursor → CSV + `.meta.txt` in `index/` → browser notification shows path.
+- Giriş: `src/main.py:main()` -> `DataProphetApp().run()` (`uv run data`); `src/old101/__init__.py` `ui.main` yeniden dışa aktarır -> `Old101App().run()` (`uv run old101`); `python -m src` de ana girişi kullanır. `python src/main.py` çalışmaz (relative import).
+- Akış: GUI handler -> doğrulama/onay -> `_begin_job()`/`_active_jobs++` -> `await io_runner(service.method, ...)` (varsayılan `run.io_bound`) -> servis SQL'i (whitelist + `%s` parametreleri) -> havuz/kesit bağlantısı -> cursor -> CSV + `.meta.txt` -> bildirim. Arama: `index/search_<zaman>_<microsaniye>.csv`; aile: `index/<AD>_<SOYAD>.csv`.
+- `BaseService`: bağlantı context'i, `execute_query`, `iter_query` (unbuffered, `fetchmany(5000)`), `save_to_csv` -> `utils.write_csv`. `SearchService.search`: `FULLDATA` üzerinden `109m`, `LIMIT %s`, whitelist, maskeli log/meta. `FamilyService`: `109m` + `adresv2` + `140gsm`, kişi önbelleği, toplu adres/GSM, akraba/çocuk/uzatılmış ağaç. `GsmStore`: tekil/toplu GSM + cache.
+- `DatabaseProvider`: `(config_path, section)` anahtarlı havuzlar, double-checked lock, `closeall` yoksa `_remove_connections` fallback'i. `ConfigError` config hatası için.
+- Çıktı: `INDEX_DIR` (`src/paths.py`) proje kökündeki `index/`, `0700`; CSV/meta `0600`; hata durumunda temizlik yapılır. `unique_path` atomik (`O_CREAT|O_EXCL`), `csv_cell` formül enjeksiyonunu engeller, TC/log/meta maskelenir.
+- GUI: `BaseApp` istemci başına durumu taşır (`_busy`, `_confirming`, `_active_jobs`, `_closed`); `DataProphetApp` ana UI + statik CSV rotası; `Old101App` 101 UI. `run.io_bound` NiceGUI executor'una yatar; uygulama kendi `ThreadPoolExecutor`/`root.after` kullanmaz. İstemciler ayrı controller'lardır; havuzlar sınıf düzeyinde paylaşılır.
+- 101 farkı: `Old101Service` işlem başına raw `mysql.connector` bağlantısı açar/kapar; `OLD101` yoksa `DATABASE`'a düşer; `GSMDATA` için `GsmStore` kullanır; arama/aile CSV çıktısı üretir.
 
 ## Key Directories
 
-- `src/` — only package; `src/services/` — DB-facing services; `src/paths.py` — `CONFIG_PATH` / `INDEX_DIR` / `ensure_index_dir()`.
-- `tests/` — stdlib `unittest`, one module per source area.
-- `scripts/` — local MariaDB lifecycle and mutation-test harness.
-- `index/` — gitignored CSV output; `.github/workflows/ci.yml` — CI gates.
+- `src/`: tek Python paketi. `gui.py` GUI/state, `database.py` config/havuz, `models.py` sütun/Person şeması, `utils.py` temizlik/maske/CSV/yardımcı, `paths.py` config/index yolları.
+- `src/services/`: `base.py` ortak DB/CSV, `search.py`, `family.py`, `gsm.py`.
+- `src/old101/`: 101 servis/UI/giriş; eski Tk kodunu içermez.
+- `tests/`: stdlib `unittest`; canlı DB yoksa fake'ler.
+- `dev/scripts/`: `docs_check.py` (README/CI kapısı), `mutation.py` (cosmic-ray), `mariadb-local.sh` (yerel destek); dev-only, dağıtılmaz.
+- `index/`: gitignored çıktı; `src/config.ini` gitignored; `src/config.ini.example` kaynak.
 
 ## Development Commands
 
 ```bash
-uv sync                                          # install after pyproject.toml changes
-uv run data                                      # main GUI: http://localhost:8080 (src.main:main)
-uv run old101                                    # 101 GUI: http://localhost:8081 (src.old101:main)
-uv run python -m src                             # alternative entry point
-uv run ruff check .                              # lint
-uv run ruff format --check .                     # format check
-uv run ty check src                              # type check (src only; CI scope)
+uv sync
+uv run data                       # http://localhost:8080
+uv run old101                     # http://localhost:8081
+
+uv run ruff check .
+uv run ruff format --check .
+uv run ty check src
+uv run python dev/scripts/docs_check.py
 uv run python -m unittest discover -s tests -t .
 uv run python -m coverage run -m unittest discover -s tests -t .
 uv run python -m coverage report --fail-under=90
-uv run python scripts/mutation.py --threshold 85
-uv run python scripts/mutation.py --module src/services/search.py --show-survivors
-./scripts/mariadb-local.sh start                 # local DB on port 3307
+uv run python -m coverage report --fail-under=90 --include='src/services/*,src/gui.py,src/old101/*'
+uv run python dev/scripts/mutation.py --threshold 85
 ```
 
-Never run `python src/main.py` (relative imports); always use `uv run`.
+- CI sırası: `uv lock --check` -> `uv sync --frozen` -> ruff check -> ruff format --check -> `ty check src` -> `docs_check.py` -> coverage (toplam ve `services/*,gui,old101` alt kümesi %90) -> `skipped <= 2` -> mutation %85.
+- `uv run pytest` yok; stdlib unittest. `python src/main.py` yerine `uv run data` veya `uv run python -m src`.
 
 ## Code Conventions & Common Patterns
 
-- Formatting/lint: ruff, `line-length = 100`, rules `E,F,I,UP,B,SIM`. Comments and docstrings mostly Turkish; identifiers English (`snake_case` functions, `UPPER_SNAKE` constants, PascalCase classes), GUI labels Turkish. All intra-package imports relative (`from .utils import ...`).
-- SQL: values always bound with `%s`; field names whitelisted (`DB_FIELDS_LIST`), never user-supplied SQL fragments. Reuse `build_query_condition()` and `like_param()`; LIKE clauses carry `ESCAPE '\'`. Unknown search keys raise `ValueError` in `SearchService.search()`.
-- Errors: `QueryError` for connection/query failures, `ConfigError` for bad config, `ValueError` for invalid input. `_raise_query_error()` logs then raises with `from exc`. GUI strips `Sorgu:` from `QueryError` before showing a notification. Workers catch `Exception` and always release job state in `finally`.
-- Async/state: `_busy` blocks duplicate clicks (including Enter in the TC field) and is cleared in `_set_idle()`; `_active_jobs` delays idle until the last job finishes; `_closed` blocks post-shutdown notifications. Pools use class-level locks; output names use atomic `unique_path()` (`O_CREAT|O_EXCL`, `_2`, `_3`, …). Unit tests use fakes/Mocks, never a live DB.
-- Dependency injection: GUI owns services (`self.search_service`, `family_service_factory`); tests inject `Mock()`, a `Dialogs` fake and an inline `io_runner`. `DatabaseProvider` class state must be saved/restored in tests that touch it.
-- PII hygiene: `mask_tc()` in logs, `csv_cell()` neutralizes `= + - @` CSV formulas, files created `0600`, `index/` `0700`, metadata sidecars mask criteria.
+- Biçim/lint: ruff, line-length 100, `E,F,I,UP,B,SIM`; `ty` ayrı tip kontrolü. Yorum/docstringler çoğunlukla Türkçe, identifierlar İngilizce, arayüz etiketleri Türkçe. İç paket importları relative.
+- SQL: değerler hep `%s` ile bind; alan adları `DB_FIELDS_LIST` whitelist'i; kullanıcıdan SQL parçasına asla geçme. `build_conditions`/`build_parent_criteria`/`like_param` + `ESCAPE '\'` kullan; bilinmeyen alan `ValueError`.
+- Hata: `QueryError` (bağlantı/sorgu), `ConfigError` (config), `ValueError` (geçersiz girdi), `Old101Error` (101). `_raise_query_error` loglayıp bağlamlı fırlatır; GUI `Sorgu:` metnini kullanıcıya göstermez; workerlar `Exception`'ı yakalayıp `finally`'de durumu serbest bırakır.
+- Async/state: `_busy` aynı istemcinin tekrarlı tıklamasını engeller; `_confirming` onay yarışını keser; `_active_jobs` son işte `_set_idle()` çağırır; `_closed` kapanış sonrası bildirimleri engeller. İşler `await` ile akışın üzerinde çalışır.
+- DI: uygulama servisleri enjekte eder (`search_service`, `family_service_factory`, `io_runner`, `dialogs`); testler `Mock`/fake/inline `io_runner` kullanır. `DatabaseProvider` sınıf düzeyinde tekil durumdur; testlerde kaydet/yedekle.
+- CSV/güvenlik: `write_csv` 0600 açar, metadata sidecar yazar, hata temizler; `unique_path` atomik; `restrict_file` son güvenlik ağı; `csv_cell` `= + - @` önekini kırpar; `mask_tc`/`format_criteria` PII'yi maskeler.
+- Config: 5 bölüm (`DATABASE`, `FULLDATA`, `GSMDATA`, `ADRESSDATA`, `OLD101`); `DATAPROPHET_CONFIG` yolu geçersiz kılar; `port`, `connect_timeout`, `read_timeout` int'e çevrilir; `pool_*` anahtarları havuza girmez.
 
 ## Important Files
 
-- `src/main.py`, `src/__main__.py`, `src/old101/__init__.py` — entry points.
-- `src/gui.py` — `DataProphetApp`, UI state and worker bridge.
-- `src/database.py` — `DatabaseProvider`, `ConfigError`, pool/cache lifecycle.
-- `src/services/base.py` — `BaseService`, `QueryError`, `build_query_condition`, `like_param`.
-- `src/services/search.py`, `src/services/family.py` — search and family-tree pipelines.
-- `src/models.py` — `DB_FIELDS_LIST`, `SEARCH_FIELDS_MAP`, `Person`.
-- `src/utils.py` — `mask_tc`, `csv_cell`, `restrict_file`, `unique_path`, `is_valid_tc`.
-- `src/paths.py` — `CONFIG_PATH`, `INDEX_DIR`.
-- `src/config.ini.example` — copy to `src/config.ini` (gitignored), then `chmod 600`.
-- `pyproject.toml`, `uv.lock`, `.python-version`, `.github/workflows/ci.yml`, `README.md`, `todo.md` (delivery plan, 54/54 complete).
+- `src/main.py`, `src/__main__.py`, `src/old101/__init__.py` — giriş noktaları.
+- `src/gui.py` — `BaseApp`/`DataProphetApp`, durum, worker bridge, statik CSV rotası.
+- `src/database.py` — `DatabaseProvider`, `ConfigError`, config yolu/havuz.
+- `src/services/base.py` — `BaseService`, `QueryError`, SQL builder'ları, `iter_query`.
+- `src/services/search.py`, `family.py`, `gsm.py` — arama, aile ağacı, GSM.
+- `src/models.py` — `DB_FIELDS_LIST`, `SEARCH_FIELDS_MAP`, `FAMILY_COLUMNS`, `Person`.
+- `src/utils.py` — `write_csv`, `csv_cell`, `mask_tc`, `unique_path`, `coerce_ints`.
+- `src/paths.py` — `CONFIG_PATH`, `INDEX_DIR`, env adları.
+- `src/old101/service.py`, `ui.py` — 101 servisi/UI.
+- `tests/` — 11 test modülü; `tests/__init__.py` canlı-test kapısı.
+- `dev/scripts/docs_check.py`, `dev/scripts/mutation.py`, `dev/scripts/mariadb-local.sh` (dev-only).
+- `pyproject.toml` — bağımlılıklar, console scripts, coverage/ty; `src/config.ini.example`; `.github/workflows/ci.yml`; `README.md` (son kullanıcı için kısa); `todo.md` (özet, #77).
 
 ## Runtime/Tooling Preferences
 
-- Python `>=3.15` (`.python-version` = `3.15`); uv is the only supported package manager. CI uses `uv lock --check` and `uv sync --frozen`.
-- Hatchling wheel builds `packages = ["src"]`; console scripts: `data`, `old101`. No new runtime dependencies without updating `uv.lock`.
-- Env overrides: `DATAPROPHET_CONFIG` (config path), `DP_TEST_TC` / `DP_TEST_MOTHER_TC` / `DP_TEST_SECOND_TC` (live tests), `MARIADB_DATADIR` / `MARIADB_PORT` (local server).
-- Config sections: `DATABASE`, `FULLDATA`, `GSMDATA`, `ADRESSDATA`, `OLD101`; sample port `3307`. `OLD101` points at `101m` (falls back to `DATABASE` when absent).
+- Python 3.15.2 (`.python-version` 3.15.2), uv yalnızca paket yöneticisi; `requires-python >=3.15`.
+- Hatchling, wheel `packages = ["src"]` ve `exclude = ["dev/"]`; dağıtım `dataprophet` 0.1.0; console scriptler `data` ve `old101`.
+- Runtime: `mysql-connector-python>=26.10.0`, `nicegui>=4.1.0`. Dev: `coverage`, `cosmic-ray`, `ruff`, `ty`. Yeni bağımlılık ekleyince `uv.lock` güncellenmeli.
+- `ty` 1.2.0; `ruff` tipli değil, tip kontrolü ayrı.
+- `run()` varsayılanı `127.0.0.1`, `reload=False`; dış erişim için `DATAPROPHET_ALLOW_REMOTE=1` ve açık host; kimlik doğrulama yok.
+- Uygulama harici bir MariaDB/MySQL sunucusuna bağlanır; `dev/scripts/mariadb-local.sh start` yerel geliştirme/destek amaçlıdır, zorunlu değil.
 
 ## Testing & QA
 
-- Framework: stdlib `unittest`; discovery via `uv run python -m unittest discover -s tests -t .`. No pytest.
-- Isolation: `tests/test_gui.py` and `tests/test_old101.py` supply fakes for dialogs, IoRunner and services; DB tests reset `DatabaseProvider` class state and point `DATAPROPHET_CONFIG` at temp files.
-- Live tests: `tests/__init__.py::_live_ready()` requires reachable DB **and** all three `DP_TEST_*` env vars; otherwise `@unittest.skipUnless(_DB_UP, ...)` skips them. Never commit real TC values.
-- Coverage: branch coverage over `src`, excluding `src/main.py`, `src/__main__.py`, `src/old101/ui.py`, `src/old101/__init__.py`; CI fails below 90%.
-- Mutation: `scripts/mutation.py` runs cosmic-ray in a temporary copy; `MODULE_TESTS` maps source modules to focused test modules, GUI mutates behavior handlers only. Default/CI threshold 85%; incomplete `work_results` or score below threshold exits 1.
-- CI order: lock check → frozen sync → ruff check → ruff format check → `ty check src` → coverage → mutation; job timeout 20 min, same-ref runs cancelled.
+- Framework: stdlib `unittest`; komut `uv run python -m unittest discover -s tests -t .` (`-t .` gerekli, `tests` paketi import ediliyor). Mevcut: 382 test, 2 canlı DB atlama, ~1.4 s.
+- Testler tarayıcı/Playwright/Docker yok; GUI testleri `nicegui.ui.Client(page("/"))` + fake dialog/`inline_io`; servisler fake cursor/connection; old101 fake DB.
+- Coverage: branch, `source = src`, omit yalnız `src/main.py` ve `src/__main__.py`; `fail_under = 90`. CI ayrıca `src/services/*,src/gui.py,src/old101/*` için %90 ikinci kapı. Mevcut yerel: %98 (1238 stmt, 326 branch). `src/old101/ui.py` kapsamda.
+- Canlı testler: `DP_TEST_TC`, `DP_TEST_MOTHER_TC`, `DP_TEST_SECOND_TC` ve ulaşılabilir `FULLDATA` gerekir; `_live_ready()` import zamanında hesaplanır. Sadece `TestSearchLive` (2 test) canlıdır; `DP_TEST_TC` gerçekten kullanılan tek değişken, diğerleri kapı için okunur. Bogus TC atlamaz, `count == 1` beklentisini bozar.
+- Mutation: 10 modül; `MODULE_TESTS` eşlemesi `utils->test_utils`, `models->test_models`, `paths->test_paths`, `database->test_database`, `base->test_services+test_search`, `search->test_search`, `family->test_family`, `gsm->test_gsm`, `gui->test_gui`, `old101/ui->test_old101`. GUI/old101 UI yalnız davranış fonksiyonları; `BitOr` anotasyon mutantları filtrelenir; geçici kopyada çalışır; toplam skor %85 eşiği; eksik `work_results`/baseline başarısızlığında exit 1. Sadece toplam skor kapatılır, modül bazlı zorlanmaz.
+- Docs gate: `dev/scripts/docs_check.py` README'deki `uv run` komutlarını/portlarını pyproject ve kaynaklarla karşılaştırır, Tk kalıntılarını "eski Tk dönemi" etiketi olmadan reddeder; CI'da çalışır. AGENTS.md'i kontrol etmez.
+- Uyarılar: (1) temiz checkout'ta `tests/test_paths.py:12` `src/config.ini` varlığını ister; CI bu dosyayı oluşturmaz, önce `cp src/config.ini.example src/config.ini` yap. (2) `tests/test_search.py` import sırasında DB'ye bakar; DB yoksa skip öncesi traceback loglayabilir. (3) GUI testleri NiceGUI özel API'lerine yakın; old101 testleri alt süreçler çalıştırır. (4) `todo.md` özetidir; eski geçiş kaydı yok.

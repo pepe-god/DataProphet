@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
@@ -21,13 +21,15 @@ old101 = "src.old101:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src"]
+# dev/ yalnız geliştirici araçlarıdır; dağıtılmaz.
+exclude = ["dev/"]
 
 [dependency-groups]
 dev = [
-    "coverage>=7.17.5",
+    "coverage>=7.18.0",
     "cosmic-ray>=8.9.0",
     "ruff>=0.17.6",
-    "ty>=0.0.110",
+    "ty>=1.2.0",
 ]
 
 [tool.ruff]

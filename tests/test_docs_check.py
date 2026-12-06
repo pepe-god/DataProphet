@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts import docs_check
+from dev.scripts import docs_check
 
 PYPROJECT = """\
 [project]
@@ -194,17 +194,17 @@ class TestDocsCheck(unittest.TestCase):
         self.assertTrue(any("'uv run data' yanında" in e for e in errors), errors)
 
     def test_main_exits_one_on_drift(self):
-        source = (docs_check.ROOT / "scripts" / "docs_check.py").read_text(encoding="utf-8")
+        source = (docs_check.ROOT / "dev" / "scripts" / "docs_check.py").read_text(encoding="utf-8")
         _fixture(
             self.root,
             **{
                 "README.md": README + "\nmessagebox.showerror\n",
-                "scripts/docs_check.py": source,
+                "dev/scripts/docs_check.py": source,
             },
         )
         self.assertEqual(docs_check.main(self.root), 1)
         result = subprocess.run(
-            [sys.executable, "scripts/docs_check.py"],
+            [sys.executable, "dev/scripts/docs_check.py"],
             cwd=self.root,
             capture_output=True,
             text=True,

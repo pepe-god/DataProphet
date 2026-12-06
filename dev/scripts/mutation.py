@@ -10,14 +10,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 COSMIC_RAY = Path(sys.executable).with_name("cosmic-ray")
 
 MODULE_TESTS: dict[str, list[str]] = {
@@ -235,37 +237,67 @@ def main() -> int:
         action="store_true",
         help="öldürülmeyen mutantların (survived/timeout/incompetent) konum, diff ve nedeni",
     )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=min(os.cpu_count() or 2, 8),
+        help="aynı anda çalışacak modül sayısı (varsayılan: çekirdek sayısı, en fazla 8)",
+    )
     args = parser.parse_args()
 
     if not COSMIC_RAY.exists():
         raise SystemExit(f"cosmic-ray bulunamadı: {COSMIC_RAY}")
 
     modules = args.module or list(MODULE_TESTS)
-    temp_root = Path(tempfile.mkdtemp(prefix="dataprophet-mut-"))
     totals: dict[str, int] = {}
     module_counts: dict[str, dict[str, int]] = {}
     all_survivors: list[tuple[str, int, str, str, str, str]] = []
-    try:
+    temp_roots: list[Path] = []
+    max_workers = max(1, min(args.jobs, len(modules)))
+
+    def run_one(
+        module: str,
+        temp_root: Path,
+    ) -> tuple[str, dict[str, int], list[tuple[str, int, str, str, str, str]]]:
         _prepare_tree(temp_root)
-        for module in modules:
-            session = temp_root / f"{module.replace('/', '_')}.sqlite"
-            counts, survivors = _run_module(module, temp_root, session)
-            module_counts[module] = counts
-            all_survivors.extend(survivors)
-            for outcome, count in counts.items():
-                totals[outcome] = totals.get(outcome, 0) + count
+        session = temp_root / f"{module.replace('/', '_')}.sqlite"
+        counts, survivors = _run_module(module, temp_root, session)
+        return module, counts, survivors
+
+    try:
+        for _ in modules:
+            temp_roots.append(Path(tempfile.mkdtemp(prefix="dataprophet-mut-")))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = {
+                pool.submit(run_one, module, temp_root): module
+                for module, temp_root in zip(modules, temp_roots, strict=True)
+            }
+            try:
+                for future in as_completed(futures):
+                    module, counts, survivors = future.result()
+                    module_counts[module] = counts
+                    all_survivors.extend(survivors)
+                    for outcome, count in counts.items():
+                        totals[outcome] = totals.get(outcome, 0) + count
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
     finally:
         if args.keep:
-            print(f"geçici kopya: {temp_root}")
+            for temp_root in temp_roots:
+                print(f"geçici kopya: {temp_root}")
         else:
-            shutil.rmtree(temp_root, ignore_errors=True)
-
+            for temp_root in temp_roots:
+                shutil.rmtree(temp_root, ignore_errors=True)
     print()
     print(
         f"{'modül':<28} {'öldürülen':>9} {'hayatta':>8} "
         f"{'zaman aşımı':>11} {'geçersiz':>8} {'skor':>7}"
     )
-    for module, counts in module_counts.items():
+    for module in modules:
+        counts = module_counts.get(module, {})
         print(
             f"{module:<28} {counts.get('killed', 0):>9} "
             f"{counts.get('survived', 0):>8} {counts.get('timeout', 0):>11} "

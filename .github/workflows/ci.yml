@@ -22,6 +22,8 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           python-version-file: .python-version
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
       - name: Kilit dosyasını doğrula
         run: uv lock --check
       - name: Bağımlılıkları kur
@@ -33,7 +35,7 @@ jobs:
       - name: Tip denetimi
         run: uv run ty check src
       - name: Dokümantasyon sapması
-        run: uv run python scripts/docs_check.py
+        run: uv run python dev/scripts/docs_check.py
       - name: Testler ve kapsam
         run: |
           set -o pipefail
@@ -46,4 +48,4 @@ jobs:
           echo "canlı atlama sayısı: $skips (taban: 2)"
           test "$skips" -le 2
       - name: Mutasyon testi
-        run: uv run python scripts/mutation.py --threshold 85
+        run: uv run python dev/scripts/mutation.py --threshold 85

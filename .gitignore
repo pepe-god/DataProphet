@@ -12,7 +12,6 @@ ENV/
 config.ini
 src/config.ini
 .secrets.baseline
-/scripts/mariadb-local.sh
 db/
 
 # Çıktı dosyaları (Soy ağaçları ve aramalar)
