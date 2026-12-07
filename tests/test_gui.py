@@ -106,6 +106,7 @@ class GuiTestCase(unittest.IsolatedAsyncioTestCase):
         )
         with Client(page("/")):
             app.build()
+        self.addCleanup(app._release_csv_routes)
         return app
 
     def make_gated_app(self, io):
@@ -489,15 +490,30 @@ class TestRunFamily(GuiTestCase):
         )
         self.assertFalse(app._busy)
 
-    async def test_family_run_hides_previous_csv_link(self):
-        with patch("src.gui.app.add_static_file", return_value="/csv/tok/out.csv"):
+    async def test_family_run_replaces_previous_csv_link(self):
+        with (
+            patch("src.gui.app.add_static_file", return_value="/csv/tok/out.csv"),
+            patch("src.gui.app.remove_route") as remove_route,
+        ):
             app = self.make_app()
             app._active_jobs = 1
             await app._run_search({"AD": "A"})
             self.assertTrue(app.result_link.visible)
             app._active_jobs = 1
             await app._run_family(VALID_TC)
+        remove_route.assert_called_once_with("/csv/tok/out.csv")
+        self.assertTrue(app.result_link.visible)
+        self.assertIn("a.csv", app.result_link.text)
+
+    async def test_family_not_found_does_not_offer_csv(self):
+        family = Mock(generate_tree=Mock(return_value="Kayıt bulunamadı."))
+        with patch("src.gui.app.add_static_file") as add_static:
+            app = self.make_app(family=family)
+            app._active_jobs = 1
+            await app._run_family(VALID_TC)
+        add_static.assert_not_called()
         self.assertFalse(app.result_link.visible)
+        self.assertEqual(self.dialogs.messages[-1], ("info", "Sonuç", "Kayıt bulunamadı."))
 
 
 class TestBusyIdle(GuiTestCase):

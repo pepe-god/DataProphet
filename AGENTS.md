@@ -14,8 +14,8 @@
 - `BaseService`: bağlantı context'i, `execute_query`, `iter_query` (unbuffered, `fetchmany(5000)`), `save_to_csv` -> `utils.write_csv`. `SearchService.search`: `FULLDATA` üzerinden `109m`, `LIMIT %s`, whitelist, maskeli log/meta. `FamilyService`: `109m` + `adresv2` + `140gsm`, kişi önbelleği, toplu adres/GSM, akraba/çocuk/uzatılmış ağaç. `GsmStore`: tekil/toplu GSM + cache.
 - `DatabaseProvider`: `(config_path, section)` anahtarlı havuzlar, double-checked lock, `closeall` yoksa `_remove_connections` fallback'i. `ConfigError` config hatası için.
 - Çıktı: `INDEX_DIR` (`src/paths.py`) proje kökündeki `index/`, `0700`; CSV/meta `0600`; hata durumunda temizlik yapılır. `unique_path` atomik (`O_CREAT|O_EXCL`), `csv_cell` formül enjeksiyonunu engeller, TC/log/meta maskelenir.
-- GUI: `BaseApp` istemci başına durumu taşır (`_busy`, `_confirming`, `_active_jobs`, `_closed`); `DataProphetApp` ana UI + statik CSV rotası; `Old101App` 101 UI. `run.io_bound` NiceGUI executor'una yatar; uygulama kendi `ThreadPoolExecutor`/`root.after` kullanmaz. İstemciler ayrı controller'lardır; havuzlar sınıf düzeyinde paylaşılır.
-- 101 farkı: `Old101Service` işlem başına raw `mysql.connector` bağlantısı açar/kapar; `OLD101` yoksa `DATABASE`'a düşer; `GSMDATA` için `GsmStore` kullanır; arama/aile CSV çıktısı üretir.
+- GUI: `BaseApp` istemci başına durumu taşır (`_busy`, `_confirming`, `_active_jobs`, `_closed`), CSV bağlantı rotalarını (`result_link`, `_csv_urls`, `_offer_csv`) ve `_requested_limit` mantığını yönetir; `DataProphetApp` ana UI, `Old101App` 101 UI; ikisi de arama ve soy ağacı sonucu için CSV linki sunar. `run.io_bound` NiceGUI executor'una yatar; uygulama kendi `ThreadPoolExecutor`/`root.after` kullanmaz. İstemciler ayrı controller'lardır; havuzlar sınıf düzeyinde paylaşılır.
+- 101 farkı: `Old101Service` işlem başına raw `mysql.connector` bağlantısı açar/kapar; `OLD101` yoksa `DATABASE`'a düşer; `GSMDATA` için `GsmStore` kullanır; arama/aile CSV çıktısı üretir. 101 araması da `.meta.txt` yazar; kriterler `format_criteria` ile maskelenir, CSV'ye kriter satırı eklenmez.
 
 ## Key Directories
 

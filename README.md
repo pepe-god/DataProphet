@@ -51,7 +51,9 @@ Sonuçlar proje kökündeki `index/` klasörüne yazılır:
 
 - `search_<zaman>_<mikrosaniye>.csv` — arama sonuçları
 - `<AD>_<SOYAD>.csv` — aile ağacı
-- `*.meta.txt` — sonuçlarla birlikte yazılan bilgi dosyaları
+- `*.meta.txt` — sonuçlarla birlikte yazılan bilgi dosyaları (tarih, maskeli kriter, kayıt sayısı ve süre)
+
+101 uygulamasının arama çıktısı da aynı biçimde `.meta.txt` alır; arama kriterleri TC dahil maskelenerek yazılır. 101 arama CSV'sinde ayrı kriter/sayı satırları bulunmaz; bu bilgiler `.meta.txt` içindedir.
 
 ## Dikkat
 

@@ -383,8 +383,12 @@ class ServiceTestCase(unittest.TestCase):
         self.assertEqual(Path(path).stat().st_mode & 0o777, 0o600)
         text = Path(path).read_text(encoding="utf-8")
         self.assertIn("'=BAD", text)
-        self.assertIn("Toplam Kayıt Sayısı,3", text)
-        self.assertEqual(len(text.splitlines()), 7)
+        self.assertEqual(len(text.splitlines()), 4)
+        meta = Path(f"{path}.meta.txt").read_text(encoding="utf-8")
+        self.assertIn("satir\t3", meta)
+        self.assertIn("ADI=***", meta)
+        self.assertIn("DOGUMTARIHI=***", meta)
+        self.assertNotIn("=HYPERLINK", meta)
         queries = [q for q, _ in self.db.connections[0].cursors[0].executed]
         self.assertTrue(any("LEFT(DOGUMTARIHI, 4) = %s" in q for q in queries))
         self.assertTrue(any("ANNEADI LIKE %s ESCAPE '\\\\'" in q for q in queries))
@@ -405,8 +409,8 @@ class ServiceTestCase(unittest.TestCase):
                 self.assertEqual(actual_count, count)
                 self.assertGreaterEqual(duration, 0)
                 self.assertEqual(self._pages(self.db.connections[0].cursors[0].executed), pages)
-                text = Path(path).read_text(encoding="utf-8")
-                self.assertIn(f"Toplam Kayıt Sayısı,{count}", text)
+                meta = Path(f"{path}.meta.txt").read_text(encoding="utf-8")
+                self.assertIn(f"satir\t{count}", meta)
 
     def test_search_removes_partial_file_on_query_error(self):
         self.db.search_rows = [person(f"2000000000{i}", "Ali") for i in range(4)]
@@ -470,14 +474,16 @@ class ServiceTestCase(unittest.TestCase):
         self.assertEqual(self.service._siblings(cursor, self.db.people[VALID_TC]), [])
         self.assertEqual(cursor.executed, [])
 
-    def test_search_metadata_cell_is_formula_safe(self):
-        self.db.search_rows = [person(f"2000000000{i}", "Ali") for i in range(1)]
+    def test_search_metadata_masks_formula_criteria(self):
+        self.db.search_rows = [person("2000000000", "Ali")]
         formula = '=HYPERLINK("x")'
         path, count, _ = self.service.search({"Adı": "Ali", "Soyadı": formula})
         self.assertEqual(count, 1)
         text = Path(path).read_text(encoding="utf-8")
-        self.assertIn("'=HYPERLINK", text)
-        self.assertNotIn("SOYADI==HYPERLINK", text)
+        self.assertNotIn("HYPERLINK", text)
+        meta = Path(f"{path}.meta.txt").read_text(encoding="utf-8")
+        self.assertIn("SOYADI=***", meta)
+        self.assertNotIn("HYPERLINK", meta)
 
 
 class FakeDialogs:
@@ -514,6 +520,7 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
         app = Old101App(service=self.service, io_runner=inline_io, dialogs=self.dialogs)
         with Client(page("/")):
             app.build()
+        self.addCleanup(app._release_csv_routes)
         return app
 
     async def test_layout_and_constants(self):
@@ -547,6 +554,30 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(app.status_label.text, STATUS_READY)
         self.assertTrue(app.family_button.enabled)
 
+    async def test_family_result_offers_csv_link(self):
+        with (
+            patch("src.gui.app.add_static_file", return_value="/csv/tok/a.csv"),
+            patch("src.gui.app.remove_route"),
+        ):
+            app = self.make_app()
+            app._active_jobs = 1
+            await app._run_family(VALID_TC)
+        self.assertTrue(app.result_link.visible)
+        self.assertEqual(app.result_link.props["href"], "/csv/tok/a.csv")
+        self.assertIn("a.csv", app.result_link.text)
+        self.assertIn("2 kayıt yazıldı.", self.dialogs.messages[-1][2])
+
+    async def test_search_result_offers_csv_link(self):
+        with (
+            patch("src.gui.app.add_static_file", return_value="/csv/tok/o.csv"),
+            patch("src.gui.app.remove_route"),
+        ):
+            app = self.make_app()
+            app.search_entries["Adı"].value = "Ali"
+            await app._on_search_click()
+        self.assertTrue(app.result_link.visible)
+        self.assertEqual(app.result_link.props["href"], "/csv/tok/o.csv")
+
     async def test_search_submits_filled_criteria_without_confirmation(self):
         app = self.make_app()
         app.search_entries["Adı"].value = "  Ali  "
@@ -576,13 +607,15 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c[0] for c in self.dialogs.confirmations], ["Geniş Tarama"])
         self.service.search.assert_called_once_with({"Adı": "%ali%"}, limit=DEFAULT_RESULT_LIMIT)
 
-    async def test_invalid_limit_asks_confirmation_and_runs_unlimited(self):
+    async def test_invalid_limit_warns_and_uses_default(self):
         app = self.make_app()
         app.search_entries["Adı"].value = "Ali"
         app.limit_entry.value = "abc"
         await app._on_search_click()
-        self.assertEqual([c[0] for c in self.dialogs.confirmations], ["Geniş Tarama"])
-        self.service.search.assert_called_once_with({"Adı": "Ali"}, limit=None)
+        self.assertEqual(self.dialogs.confirmations, [])
+        self.assertEqual(self.dialogs.messages[0][0], "warn")
+        self.assertIn("Geçersiz satır sınırı", self.dialogs.messages[0][1])
+        self.service.search.assert_called_once_with({"Adı": "Ali"}, limit=DEFAULT_RESULT_LIMIT)
 
     async def test_unlimited_keyword_asks_confirmation(self):
         app = self.make_app()

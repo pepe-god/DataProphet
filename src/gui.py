@@ -32,12 +32,16 @@ def _basename(path: str) -> str:
     return path.rsplit("/", 1)[-1]
 
 
+def _saved_path(message: str) -> str | None:
+    """Kaydedildi mesajından dosya yolunu çıkarır; yoksa None döner."""
+    prefix = "Kaydedildi: "
+    return message[len(prefix) :] if message.startswith(prefix) else None
+
+
 def _public_result(message: str) -> str:
     """Kaydedildi mesajındaki mutlak yolu dosya adına indirger."""
-    prefix = "Kaydedildi: "
-    if message.startswith(prefix):
-        return f"{prefix}{_basename(message[len(prefix) :])}"
-    return message
+    path = _saved_path(message)
+    return f"Kaydedildi: {_basename(path)}" if path is not None else message
 
 
 IoRunner = Callable[..., Awaitable]
@@ -107,6 +111,9 @@ class BaseApp:
         self.search_button: Button | None = None
         self.family_button: Button | None = None
         self.status_label: Label | None = None
+        self.limit_entry: Input | None = None
+        self.result_link: Link | None = None
+        self._csv_urls: dict[str, str] = {}
 
     @property
     def _buttons(self) -> tuple[Button | None, Button | None]:
@@ -162,8 +169,60 @@ class BaseApp:
             self._set_idle()
         return finished
 
+    def _hide_csv_link(self) -> None:
+        if self.result_link is not None:
+            self.result_link.set_visibility(False)
+        self._release_csv_routes()
+
+    def _release_csv_routes(self) -> None:
+        for url in self._csv_urls.values():
+            app.remove_route(unquote(url))
+        self._csv_urls.clear()
+
+    def _offer_csv(self, path: str) -> None:
+        """Başarılı işin CSV'sini tarayıcıda açılabilir bağlantı olarak sunar."""
+        if self._closed or self.result_link is None:
+            return
+        filename = _basename(path)
+        url = self._csv_urls.get(path)
+        if url is None:
+            url = app.add_static_file(
+                local_file=path,
+                url_path=f"/csv/{secrets.token_urlsafe(32)}/{filename}",
+                strict=False,
+                max_cache_age=0,
+            )
+            self._csv_urls[path] = url
+        self.result_link.set_text(f"CSV'yi aç: {filename}")
+        self.result_link.props["href"] = url
+        self.result_link.set_visibility(True)
+
+    def _requested_limit(self) -> int | None:
+        """Alan yoksa veya sınırsız seçildiyse None döner."""
+        entry = self.limit_entry
+        raw = entry.value.strip() if entry is not None else ""
+        if not raw or raw.lower() in {"sınırsız", "unlimited"}:
+            return None
+        normalized = raw.translate(str.maketrans("", "", " \u00a0\u202f"))
+        if not re.fullmatch(r"[+-]?(?:\d{1,3}(?:\.\d{3})+|\d+)", normalized):
+            normalized = raw
+        else:
+            normalized = normalized.replace(".", "")
+        try:
+            limit = int(normalized)
+        except ValueError:
+            fallback = f"{DEFAULT_RESULT_LIMIT:,}".replace(",", ".")
+            self._notify(
+                "warn",
+                "Geçersiz satır sınırı",
+                f"Satır sınırı sayı değil; {fallback} kayıt uygulanacak.",
+            )
+            return DEFAULT_RESULT_LIMIT
+        return limit if limit > 0 else None
+
     def destroy(self) -> None:
         self._closed = True
+        self._release_csv_routes()
 
     def build(self) -> None:
         raise NotImplementedError
@@ -218,8 +277,6 @@ class DataProphetApp(BaseApp):
         super().__init__(io_runner=io_runner, dialogs=dialogs)
         self.search_service = search_service or SearchService()
         self.family_service_factory = family_service_factory or FamilyService
-        self.result_link: Link | None = None
-        self._csv_urls: dict[str, str] = {}
 
     def build(self) -> None:
         """NiceGUI istemcisi için sayfayı kurar."""
@@ -265,29 +322,6 @@ class DataProphetApp(BaseApp):
                 "SOY AĞACINI ÇIKAR", on_click=self._on_family_click, icon="account_tree"
             )
         ui.label(FAMILY_HINT).classes("text-caption text-grey-7")
-
-    def _requested_limit(self) -> int | None:
-        """Alan yoksa veya sınırsız seçildiyse None döner."""
-        entry = self.limit_entry
-        raw = entry.value.strip() if entry is not None else ""
-        if not raw or raw.lower() in {"sınırsız", "unlimited"}:
-            return None
-        normalized = raw.translate(str.maketrans("", "", " \u00a0\u202f"))
-        if not re.fullmatch(r"[+-]?(?:\d{1,3}(?:\.\d{3})+|\d+)", normalized):
-            normalized = raw
-        else:
-            normalized = normalized.replace(".", "")
-        try:
-            limit = int(normalized)
-        except ValueError:
-            fallback = f"{DEFAULT_RESULT_LIMIT:,}".replace(",", ".")
-            self._notify(
-                "warn",
-                "Geçersiz satır sınırı",
-                f"Satır sınırı sayı değil; {fallback} kayıt uygulanacak.",
-            )
-            return DEFAULT_RESULT_LIMIT
-        return limit if limit > 0 else None
 
     async def _on_search_click(self) -> None:
         if not self._begin_confirm():
@@ -335,16 +369,6 @@ class DataProphetApp(BaseApp):
         self._active_jobs += 1
         await self._run_family(tc)
 
-    def _hide_csv_link(self) -> None:
-        if self.result_link is not None:
-            self.result_link.set_visibility(False)
-        self._release_csv_routes()
-
-    def _release_csv_routes(self) -> None:
-        for url in self._csv_urls.values():
-            app.remove_route(unquote(url))
-        self._csv_urls.clear()
-
     async def _run_search(self, conds: dict[str, str], limit: int | None = DEFAULT_RESULT_LIMIT):
         self._hide_csv_link()
         try:
@@ -363,38 +387,24 @@ class DataProphetApp(BaseApp):
         finally:
             self._finish_job()
 
-    def _offer_csv(self, path: str) -> None:
-        """Başarılı aramanın CSV'sini tarayıcıda açılabilir bağlantı olarak sunar."""
-        if self._closed or self.result_link is None:
-            return
-        filename = _basename(path)
-        url = self._csv_urls.get(path)
-        if url is None:
-            url = app.add_static_file(
-                local_file=path,
-                url_path=f"/csv/{secrets.token_urlsafe(32)}/{filename}",
-                strict=False,
-                max_cache_age=0,
-            )
-            self._csv_urls[path] = url
-        self.result_link.set_text(f"CSV'yi aç: {filename}")
-        self.result_link.props["href"] = url
-        self.result_link.set_visibility(True)
-
     async def _run_family(self, tc: str) -> None:
         self._hide_csv_link()
+        path = None
         try:
             result = await self._io_runner(self.family_service_factory().generate_tree, tc)
             self._notify("info", "Sonuç", _public_result(result))
+            path = _saved_path(result)
         except Exception as exc:
             logging.exception("Soy ağacı hatası")
             self._notify("error", "Hata", f"Soy ağacı hatası: {exc.__class__.__name__}")
+        else:
+            if path is not None:
+                self._offer_csv(path)
         finally:
             self._finish_job()
 
     def destroy(self) -> None:
         super().destroy()
-        self._release_csv_routes()
         DatabaseProvider.closeall()
 
     def _new_client_app(self) -> DataProphetApp:

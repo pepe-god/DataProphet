@@ -33,7 +33,7 @@ Biçim: açık görev `- [ ] #<n> <konu>`, biten görev `- [x] ...`. Her görevd
 - `python src/main.py` çalışmaz; `uv run data` / `uv run python -m src` kullan.
 - TC uzunluk dağılımı ölçülmedi (108M satırda uzun sorgu).
 - `grep -q` + `set -o pipefail` hata maskesi olabilir; kabul komutlarını temiz kabukta çalıştır.
-- Temiz checkout'ta `tests/test_paths.py:12` `src/config.ini` istiyor; CI onu oluşturmuyor. Önce `cp src/config.ini.example src/config.ini`.
+- `src/config.ini` gitignored; temiz checkout için `cp src/config.ini.example src/config.ini`. Testler dosyanın varlığını zorunlu kılmaz, yalnızca uygulama açılışında gerekir.
 - Canlı testler `DP_TEST_TC` + `DP_TEST_MOTHER_TC` + `DP_TEST_SECOND_TC` ve ulaşılabilir `FULLDATA` ister; yalnız `TestSearchLive` canlıdır, `DP_TEST_TC` gerçekten kullanılan tek değişken.
 
 ## Açık kararlar

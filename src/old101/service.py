@@ -4,6 +4,7 @@ import os
 import time
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,15 @@ from ..paths import CONFIG_ENV, CONFIG_PATH, INDEX_DIR, ensure_index_dir
 from ..services.base import WHERE_PARENTS, build_conditions, parent_criteria
 from ..services.gsm import GsmStore
 from ..utils import INT_PARAMS as INT_PARAMS
-from ..utils import coerce_ints, csv_cell, is_valid_tc, safe_filename, unique_path, write_csv
+from ..utils import (
+    coerce_ints,
+    csv_cell,
+    format_criteria,
+    is_valid_tc,
+    safe_filename,
+    unique_path,
+    write_csv,
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -312,14 +321,17 @@ class Old101Service:
                         offset += len(batch)
                         if len(batch) < page_size:
                             break
-                    yield []
-                    yield [
-                        "Arama Kriterleri",
-                        ", ".join(f"{k}={csv_cell(v)}" for k, v in conds.items()),
-                    ]
-                    yield ["Toplam Kayıt Sayısı", count]
 
-                write_csv(path, CSV_HEADER_SEARCH, rows())
+                def metadata():
+                    # Satırlar tüketildikten sonra hesaplanır; count/süre ancak o zaman kesinleşir.
+                    return {
+                        "tarih": datetime.now().isoformat(timespec="seconds"),
+                        "kriter": format_criteria(conds, allowed=set(SEARCH_FIELDS.values())),
+                        "satir": str(count),
+                        "sure": f"{time.monotonic() - start:.2f}s",
+                    }
+
+                write_csv(path, CSV_HEADER_SEARCH, rows(), metadata_factory=metadata)
             finally:
                 cursor.close()
         finally:

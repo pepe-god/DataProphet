@@ -12,7 +12,8 @@ class TestPathConstants(unittest.TestCase):
     def test_default_config_path_points_to_packaged_config(self):
         from src.database import _config_path
 
-        self.assertTrue(paths.CONFIG_PATH.is_file())
+        self.assertEqual(paths.CONFIG_PATH.name, "config.ini")
+        self.assertEqual(paths.CONFIG_PATH.parent, paths.PACKAGE_DIR)
         self.assertEqual(paths.INDEX_DIR.name, "index")
         with mock.patch.dict(os.environ):
             os.environ.pop("DATAPROPHET_CONFIG", None)

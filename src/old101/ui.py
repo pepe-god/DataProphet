@@ -3,11 +3,18 @@ import logging
 from nicegui import ui
 from nicegui.elements.input import Input
 
-from ..gui import STATUS_READY, BaseApp, Dialogs, IoRunner, _basename, _public_result
+from ..gui import (
+    DEFAULT_RESULT_LIMIT,
+    STATUS_READY,
+    BaseApp,
+    Dialogs,
+    IoRunner,
+    _basename,
+    _public_result,
+    _saved_path,
+)
 from ..utils import is_valid_tc
 from .service import SEARCH_FIELDS, Old101Service
-
-DEFAULT_RESULT_LIMIT = 500_000
 
 
 class Old101App(BaseApp):
@@ -44,6 +51,8 @@ class Old101App(BaseApp):
                 with ui.tab_panel(search_tab):
                     self._build_search_tab()
             self.status_label = ui.label(STATUS_READY).classes("text-caption text-grey-7")
+            self.result_link = ui.link("CSV'yi aç", target="#").classes("text-primary")
+            self.result_link.set_visibility(False)
 
     def _build_family_tab(self) -> None:
         with ui.column().classes("w-full items-center gap-4"):
@@ -67,18 +76,6 @@ class Old101App(BaseApp):
         self.search_button = ui.button(
             "Detaylı Arama Yap", on_click=self._on_search_click, icon="search"
         )
-
-    def _requested_limit(self) -> int | None:
-        """Boş, 'sınırsız' veya geçersiz değer sınır yok anlamına gelir."""
-        entry = self.limit_entry
-        raw = entry.value.strip() if entry is not None else ""
-        if not raw or raw.lower() in {"sınırsız", "unlimited"}:
-            return None
-        try:
-            limit = int(raw)
-        except ValueError:
-            return None
-        return limit if limit > 0 else None
 
     async def _on_family_click(self) -> None:
         if self._confirming:
@@ -123,8 +120,11 @@ class Old101App(BaseApp):
         await self._run_search(criteria, limit)
 
     async def _run_family(self, tc: str) -> None:
+        self._hide_csv_link()
+        path = None
         try:
             message, count = await self._io_runner(self.service.family_tree, tc)
+            path = _saved_path(message)
             message = _public_result(message)
             if count:
                 message = f"{count} kayıt yazıldı.\n{message}"
@@ -132,10 +132,14 @@ class Old101App(BaseApp):
         except Exception as exc:
             logging.exception("Soy ağacı hatası")
             self._notify("error", "Hata", exc.__class__.__name__)
+        else:
+            if path is not None:
+                self._offer_csv(path)
         finally:
             self._finish_job()
 
     async def _run_search(self, criteria: dict[str, str], limit: int | None = None) -> None:
+        self._hide_csv_link()
         try:
             path, count, duration = await self._io_runner(
                 self.service.search, criteria, limit=limit
@@ -149,6 +153,8 @@ class Old101App(BaseApp):
         except Exception as exc:
             logging.exception("Arama hatası")
             self._notify("error", "Hata", exc.__class__.__name__)
+        else:
+            self._offer_csv(path)
         finally:
             self._finish_job()
 
