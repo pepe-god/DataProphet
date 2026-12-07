@@ -68,7 +68,12 @@ MODULE_FUNCTIONS: dict[str, set[str]] = {
 }
 
 ANNOTATION_OPERATOR_PREFIX = "core/ReplaceBinaryOperator_BitOr_"
-TIMEOUT_SECONDS = 30.0
+# En yavaş test modülü ~1.5s; 8s gerçek zaman aşımını ayırt eder, 30s gibi uzun
+# bir bekleme yalnızca sonsuz döngüye giren mutantları dakikalarca sürükler.
+TIMEOUT_SECONDS = 8.0
+# Her cosmic-ray oturumu tek işçiyle sırayla çalışır; oturumları work_item
+# şartlarına bölüp paralel koşmak toplam süreyi cpu sayısıyla ölçekler.
+SHARD_SIZE = 10
 
 
 def _run(command: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -129,6 +134,34 @@ def _filter_mutants(session: Path, module: str) -> tuple[int, int]:
         con.close()
 
 
+def _job_ids(session: Path) -> list[str]:
+    con = sqlite3.connect(session)
+    try:
+        return [str(row[0]) for row in con.execute("SELECT job_id FROM work_items ORDER BY job_id")]
+    finally:
+        con.close()
+
+
+def _keep_jobs(session: Path, job_ids: list[str]) -> None:
+    """Kopyalanan oturumu yalnızca bu shard'a ait work_item'larla sınırlar."""
+    placeholders = ", ".join("?" for _ in job_ids)
+    con = sqlite3.connect(session)
+    try:
+        con.execute(f"DELETE FROM work_items WHERE job_id NOT IN ({placeholders})", job_ids)
+        con.commit()
+    finally:
+        con.close()
+
+
+def _shards(job_ids: list[str]) -> list[list[str]]:
+    """Yuvarlak dağıtımla shard'lar oluşturur; timeout mutantları bir yere yığılmaz."""
+    count = max(1, (len(job_ids) + SHARD_SIZE - 1) // SHARD_SIZE)
+    result: list[list[str]] = [[] for _ in range(count)]
+    for index, job_id in enumerate(job_ids):
+        result[index % count].append(job_id)
+    return result
+
+
 def _collect(
     session: Path,
 ) -> tuple[list[tuple[str, str, str]], list[tuple[str, int, str, str, str, str]]]:
@@ -177,15 +210,16 @@ def _score(counts: dict[str, int]) -> float:
     return 100.0 * counts.get("killed", 0) / relevant if relevant else 0.0
 
 
-def _run_module(
-    module: str, temp_root: Path, session: Path
-) -> tuple[dict[str, int], list[tuple[str, int, str, str, str, str]]]:
+def _prepare_module(module: str, temp_root: Path) -> tuple[Path, Path, list[str]]:
+    """Modülün oturumunu kurar, mutantları filtreler ve job_id'leri döndürür."""
+    _prepare_tree(temp_root)
     config = _write_config(temp_root, module, MODULE_TESTS[module])
     baseline = _run([str(COSMIC_RAY), "baseline", str(config)], cwd=temp_root)
     if baseline.returncode != 0:
         sys.stderr.write(baseline.stdout + baseline.stderr)
         raise SystemExit(f"{module}: baseline testleri başarısız")
 
+    session = temp_root / f"{module.replace('/', '_')}.sqlite"
     init = _run([str(COSMIC_RAY), "init", "--force", str(config), str(session)], cwd=temp_root)
     if init.returncode != 0:
         sys.stderr.write(init.stdout + init.stderr)
@@ -193,6 +227,13 @@ def _run_module(
 
     before, after = _filter_mutants(session, module)
     print(f"{module}: work_items {before} → {after} (filtrelenen {before - after})")
+    return config, session, _job_ids(session)
+
+
+def _run_task(
+    module: str, temp_root: Path, config: Path, session: Path
+) -> tuple[str, dict[str, int], list[tuple[str, int, str, str, str, str]]]:
+    """Tek bir shard'ı koşar ve sonuç kümesini doğrular."""
     result = _run([str(COSMIC_RAY), "exec", str(config), str(session)], cwd=temp_root)
     if result.returncode != 0:
         sys.stderr.write(result.stdout + result.stderr)
@@ -214,7 +255,7 @@ def _run_module(
     counts: dict[str, int] = {}
     for _, _, outcome in outcomes:
         counts[outcome] = counts.get(outcome, 0) + 1
-    return counts, survivors
+    return module, counts, survivors
 
 
 def main() -> int:
@@ -240,8 +281,8 @@ def main() -> int:
     parser.add_argument(
         "--jobs",
         type=int,
-        default=min(os.cpu_count() or 2, 8),
-        help="aynı anda çalışacak modül sayısı (varsayılan: çekirdek sayısı, en fazla 8)",
+        default=min(os.cpu_count() or 2, 16),
+        help="aynı anda çalışacak shard sayısı (varsayılan: çekirdek sayısı, en fazla 16)",
     )
     args = parser.parse_args()
 
@@ -253,31 +294,45 @@ def main() -> int:
     module_counts: dict[str, dict[str, int]] = {}
     all_survivors: list[tuple[str, int, str, str, str, str]] = []
     temp_roots: list[Path] = []
-    max_workers = max(1, min(args.jobs, len(modules)))
-
-    def run_one(
-        module: str,
-        temp_root: Path,
-    ) -> tuple[str, dict[str, int], list[tuple[str, int, str, str, str, str]]]:
-        _prepare_tree(temp_root)
-        session = temp_root / f"{module.replace('/', '_')}.sqlite"
-        counts, survivors = _run_module(module, temp_root, session)
-        return module, counts, survivors
+    max_workers = max(1, args.jobs)
 
     try:
-        for _ in modules:
-            temp_roots.append(Path(tempfile.mkdtemp(prefix="dataprophet-mut-")))
+        prepared: list[tuple[str, Path, Path, Path, list[str]]] = []
+        for module in modules:
+            temp_root = Path(tempfile.mkdtemp(prefix="dataprophet-mut-"))
+            temp_roots.append(temp_root)
+            config, session, job_ids = _prepare_module(module, temp_root)
+            if job_ids:
+                prepared.append((module, temp_root, config, session, job_ids))
+
+        tasks: list[tuple[str, Path, Path, Path]] = []
+        for module, temp_root, config, session, job_ids in prepared:
+            shards = _shards(job_ids)
+            for index, shard_ids in enumerate(shards):
+                if index == 0 and len(shards) == 1:
+                    tasks.append((module, temp_root, config, session))
+                    continue
+                shard_root = Path(tempfile.mkdtemp(prefix="dataprophet-mut-"))
+                temp_roots.append(shard_root)
+                _prepare_tree(shard_root)
+                shard_session = shard_root / f"shard_{index}.sqlite"
+                shutil.copy2(session, shard_session)
+                _keep_jobs(shard_session, shard_ids)
+                shard_config = _write_config(shard_root, module, MODULE_TESTS[module])
+                tasks.append((module, shard_root, shard_config, shard_session))
+
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             futures = {
-                pool.submit(run_one, module, temp_root): module
-                for module, temp_root in zip(modules, temp_roots, strict=True)
+                pool.submit(_run_task, module, root, config, session): module
+                for module, root, config, session in tasks
             }
             try:
                 for future in as_completed(futures):
                     module, counts, survivors = future.result()
-                    module_counts[module] = counts
+                    per_module = module_counts.setdefault(module, {})
                     all_survivors.extend(survivors)
                     for outcome, count in counts.items():
+                        per_module[outcome] = per_module.get(outcome, 0) + count
                         totals[outcome] = totals.get(outcome, 0) + count
             except BaseException:
                 for future in futures:
