@@ -2,11 +2,22 @@ import logging
 
 from ..models import DB_FIELDS_LIST, FAMILY_CSV_HEADER, Person
 from ..paths import INDEX_DIR, ensure_index_dir
-from ..utils import clean_address, in_clause, is_valid_tc, mask_tc, safe_filename, unique_path
+from ..utils import (
+    batched,
+    clean_address,
+    in_clause,
+    is_valid_tc,
+    mask_tc,
+    safe_filename,
+    unique_path,
+)
 from .base import WHERE_PARENTS, BaseService, QueryError, build_parent_criteria
 from .gsm import GsmStore
 
 PERSON_SELECT = f"SELECT {', '.join(DB_FIELDS_LIST)} FROM `109m`"
+
+# Tek bir IN(...) sorgusundaki TC sayısı; kalabalık ailelerde parametre listesini sınırlar.
+IN_CHUNK_SIZE = 500
 
 
 class FamilyService(BaseService):
@@ -173,18 +184,18 @@ class FamilyService(BaseService):
     def _get_children_by_parents(self, parent_tcs: list) -> dict[str, list[Person]]:
         if not parent_tcs:
             return {}
-        placeholders, params = in_clause(parent_tcs)
-        res = self.execute_query(
-            "FULLDATA",
-            f"{PERSON_SELECT} WHERE ANNETC IN ({placeholders}) OR BABATC IN ({placeholders})",
-            params * 2,
-        )
-
         grouped: dict[str, list[Person]] = {}
         parent_set = set(parent_tcs)
-        for p in self._materialize(res):
-            parent_tc = p.ANNETC if p.ANNETC in parent_set else p.BABATC
-            grouped.setdefault(parent_tc, []).append(p)
+        for chunk in batched(list(dict.fromkeys(parent_tcs)), IN_CHUNK_SIZE):
+            placeholders, params = in_clause(chunk)
+            res = self.execute_query(
+                "FULLDATA",
+                f"{PERSON_SELECT} WHERE ANNETC IN ({placeholders}) OR BABATC IN ({placeholders})",
+                params * 2,
+            )
+            for p in self._materialize(res):
+                parent_tc = p.ANNETC if p.ANNETC in parent_set else p.BABATC
+                grouped.setdefault(parent_tc, []).append(p)
         return grouped
 
     def _batch_fetch_details(self, tcs: list) -> tuple[dict[str, str], dict[str, list[str]]]:
@@ -192,15 +203,18 @@ class FamilyService(BaseService):
         gsm_map: dict[str, list[str]] = {}
         if not tcs:
             return addr_map, gsm_map
-        placeholders, params = in_clause(tcs)
-        addr_res = self.execute_query(
-            "ADRESSDATA",
-            f"SELECT TC, GUNCELADRES FROM adresv2 WHERE TC IN ({placeholders})",
-            params,
-        )
-        addr_map = {str(r["TC"]): r["GUNCELADRES"] for r in addr_res}
+        unique_tcs = list(dict.fromkeys(tcs))
+        for chunk in batched(unique_tcs, IN_CHUNK_SIZE):
+            placeholders, params = in_clause(chunk)
+            addr_res = self.execute_query(
+                "ADRESSDATA",
+                f"SELECT TC, GUNCELADRES FROM adresv2 WHERE TC IN ({placeholders})",
+                params,
+            )
+            addr_map.update({str(r["TC"]): r["GUNCELADRES"] for r in addr_res})
         try:
-            gsm_map = self._gsm_store.for_tcs(tcs)
+            for chunk in batched(unique_tcs, IN_CHUNK_SIZE):
+                gsm_map.update(self._gsm_store.for_tcs(list(chunk)))
         except QueryError:
             logging.warning("GSMDATA sorgusu başarısız; GSM numaraları atlandı")
         return addr_map, gsm_map

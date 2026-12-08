@@ -7,7 +7,7 @@ from unittest.mock import Mock, call, patch
 
 from src.models import DB_FIELDS_LIST, FAMILY_CSV_HEADER, Person
 from src.services.base import WHERE_PARENTS, QueryError
-from src.services.family import PERSON_SELECT, FamilyService
+from src.services.family import IN_CHUNK_SIZE, PERSON_SELECT, FamilyService
 from tests import _runtime
 
 TC_MAIN = "12345678901"
@@ -249,6 +249,15 @@ class TestBatchFetchDetails(unittest.TestCase):
             self.assertIn("IN (%s,%s)", query)
             self.assertEqual(params, (TC_MAIN, TC_CHILD))
 
+    def test_large_tc_list_is_chunked(self):
+        service = _FakeFamily()
+        tcs = [f"1{i:010d}" for i in range(IN_CHUNK_SIZE * 2 + 7)]
+        addr_map, gsm_map = service._batch_fetch_details(tcs)
+        self.assertEqual((addr_map, gsm_map), ({}, {}))
+        for section in ("ADRESSDATA", "GSMDATA"):
+            params = [call[2] for call in service.section_calls(section)]
+            self.assertEqual([len(values) for values in params], [IN_CHUNK_SIZE] * 2 + [7])
+
     def test_integer_tc_rows_use_string_keys(self):
         service = _FakeFamily()
         service.address_rows = [{"TC": int(TC_MAIN), "GUNCELADRES": "Adres"}]
@@ -404,6 +413,14 @@ class TestGetChildrenByParents(unittest.TestCase):
         query, params = service.section_calls("FULLDATA")[0][1:]
         self.assertIn("ANNETC IN (%s,%s) OR BABATC IN (%s,%s)", query)
         self.assertEqual(params, (TC_MOTHER, TC_FATHER, TC_MOTHER, TC_FATHER))
+
+    def test_large_parent_list_is_chunked_and_deduplicated(self):
+        service = _FakeFamily()
+        parents = [f"2{i:010d}" for i in range(IN_CHUNK_SIZE + 3)]
+        grouped = service._get_children_by_parents([*parents, parents[0]])
+        self.assertEqual(grouped, {})
+        params = [call[2] for call in service.section_calls("FULLDATA")]
+        self.assertEqual([len(values) for values in params], [IN_CHUNK_SIZE * 2, 6])
 
     def test_cached_child_is_reused(self):
         service = _FakeFamily()

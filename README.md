@@ -55,6 +55,19 @@ Sonuçlar proje kökündeki `index/` klasörüne yazılır:
 
 101 uygulamasının arama çıktısı da aynı biçimde `.meta.txt` alır; arama kriterleri TC dahil maskelenerek yazılır. 101 arama CSV'sinde ayrı kriter/sayı satırları bulunmaz; bu bilgiler `.meta.txt` içindedir.
 
+## Çıktıların temizlenmesi
+
+Uygulama her açılışta `index/` klasöründe eşleşen CSV'si olmayan `.meta.txt` dosyalarını siler. CSV'ler varsayılan olarak korunur; otomatik silme için `DATAPROPHET_INDEX_TTL_DAYS` ortam değişkenine gün sayısı verin (örneğin 7):
+
+```bash
+DATAPROPHET_INDEX_TTL_DAYS=7 uv run data
+# http://localhost:8080
+DATAPROPHET_INDEX_TTL_DAYS=7 uv run old101
+# http://localhost:8081
+```
+
+Temizlik açılışta yapılır; süre dolmuş CSV ve `.meta.txt` dosyaları birlikte silinir. Değişken ayarlanmazsa yalnızca yetim `.meta.txt` dosyaları kaldırılır.
+
 ## Dikkat
 
 - Uygulama varsayılan olarak yalnızca kendi bilgisayarında çalışır (`127.0.0.1`); başkalarının erişebilmesi için ağa açma. Uygulama kimlik doğrulaması içermez.

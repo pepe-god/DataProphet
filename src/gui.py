@@ -15,10 +15,10 @@ from nicegui.elements.link import Link
 
 from .database import DatabaseProvider
 from .models import SEARCH_FIELDS_MAP
-from .paths import ALLOW_REMOTE_ENV
+from .paths import ALLOW_REMOTE_ENV, INDEX_DIR, index_ttl_days
 from .services.family import FamilyService
 from .services.search import SearchService
-from .utils import is_valid_tc
+from .utils import cleanup_index, is_valid_tc
 
 STATUS_READY = "Hazır"
 DEFAULT_RESULT_LIMIT = 500_000
@@ -236,6 +236,9 @@ class BaseApp:
                 f"Uzak erişim için {ALLOW_REMOTE_ENV}=1 gerekli; "
                 "uygulama kimlik doğrulaması içermez."
             )
+        removed = cleanup_index(INDEX_DIR, ttl_days=index_ttl_days())
+        if removed:
+            logging.info(f"index temizliği: {len(removed)} dosya silindi")
         clients: WeakSet[BaseApp] = WeakSet()
 
         def shutdown() -> None:

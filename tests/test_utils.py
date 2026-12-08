@@ -6,8 +6,10 @@ from pathlib import Path
 from unittest import mock
 
 from src.utils import (
+    batched,
     clean_address,
     clean_value,
+    cleanup_index,
     coerce_ints,
     csv_cell,
     format_criteria,
@@ -279,6 +281,12 @@ class TestSharedHelpers(unittest.TestCase):
     def test_in_clause_placeholders_and_params(self):
         self.assertEqual(in_clause(["1", "2"]), ("%s,%s", ("1", "2")))
 
+    def test_batched_keeps_order_and_handles_edges(self):
+        self.assertEqual(list(batched([1, 2, 3, 4, 5], 2)), [[1, 2], [3, 4], [5]])
+        self.assertEqual(list(batched([], 2)), [])
+        with self.assertRaisesRegex(ValueError, "pozitif"):
+            list(batched([1], 0))
+
     def test_format_criteria_masks_and_filters(self):
         self.assertEqual(
             format_criteria({"TC": "12345678901", "AD": "Ali", "BAD": "x"}, allowed={"TC", "AD"}),
@@ -354,6 +362,63 @@ class TestWriteCsv(unittest.TestCase):
             write_csv(self.path, ["h"], rows(), metadata={"k": "v"})
         self.assertFalse(self.path.exists())
         self.assertFalse(stale.exists())
+
+
+class TestCleanupIndex(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+        self.now = 1_000_000.0
+
+    def touch(self, name: str, age_seconds: float) -> Path:
+        path = self.dir / name
+        path.write_text("x", encoding="utf-8")
+        os.utime(path, (self.now - age_seconds, self.now - age_seconds))
+        return path
+
+    def test_missing_directory_is_noop(self):
+        self.assertEqual(cleanup_index(self.dir / "yok"), [])
+
+    def test_orphan_metadata_is_removed_without_ttl(self):
+        orphan = self.touch("eski.csv.meta.txt", 10)
+        paired = self.touch("yeni.csv", 10)
+        paired_meta = self.touch("yeni.csv.meta.txt", 10)
+        removed = cleanup_index(self.dir, now=self.now)
+        self.assertEqual(removed, [orphan])
+        self.assertFalse(orphan.exists())
+        self.assertTrue(paired.exists())
+        self.assertTrue(paired_meta.exists())
+
+    def test_meta_file_without_csv_name_is_removed(self):
+        orphan = self.touch(".meta.txt", 10)
+        self.assertEqual(cleanup_index(self.dir, now=self.now), [orphan])
+        self.assertFalse(orphan.exists())
+
+    def test_ttl_removes_csv_and_sidecar_together(self):
+        old = self.touch("eski.csv", 9 * 86400)
+        old_meta = self.touch("eski.csv.meta.txt", 9 * 86400)
+        recent = self.touch("yeni.csv", 3600)
+        recent_meta = self.touch("yeni.csv.meta.txt", 3600)
+        removed = cleanup_index(self.dir, now=self.now, ttl_days=7)
+        self.assertEqual(set(removed), {old, old_meta})
+        self.assertFalse(old.exists())
+        self.assertFalse(old_meta.exists())
+        self.assertTrue(recent.exists())
+        self.assertTrue(recent_meta.exists())
+
+    def test_no_ttl_keeps_old_csv(self):
+        old = self.touch("eski.csv", 100 * 86400)
+        self.assertEqual(cleanup_index(self.dir, now=self.now), [])
+        self.assertTrue(old.exists())
+
+    def test_directories_and_unreadable_stats_are_skipped(self):
+        (self.dir / "klasor").mkdir()
+        weird = self.dir / "garip.csv"
+        weird.write_text("x", encoding="utf-8")
+        with mock.patch.object(Path, "stat", side_effect=OSError("izinsiz")):
+            self.assertEqual(cleanup_index(self.dir, now=self.now, ttl_days=1), [])
+        self.assertTrue(weird.exists())
 
 
 if __name__ == "__main__":

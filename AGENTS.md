@@ -13,9 +13,10 @@
 - Akış: GUI handler -> doğrulama/onay -> `_begin_job()`/`_active_jobs++` -> `await io_runner(service.method, ...)` (varsayılan `run.io_bound`) -> servis SQL'i (whitelist + `%s` parametreleri) -> havuz/kesit bağlantısı -> cursor -> CSV + `.meta.txt` -> bildirim. Arama: `index/search_<zaman>_<microsaniye>.csv`; aile: `index/<AD>_<SOYAD>.csv`.
 - `BaseService`: bağlantı context'i, `execute_query`, `iter_query` (unbuffered, `fetchmany(5000)`), `save_to_csv` -> `utils.write_csv`. `SearchService.search`: `FULLDATA` üzerinden `109m`, `LIMIT %s`, whitelist, maskeli log/meta. `FamilyService`: `109m` + `adresv2` + `140gsm`, kişi önbelleği, toplu adres/GSM, akraba/çocuk/uzatılmış ağaç. `GsmStore`: tekil/toplu GSM + cache.
 - `DatabaseProvider`: `(config_path, section)` anahtarlı havuzlar, double-checked lock, `closeall` yoksa `_remove_connections` fallback'i. `ConfigError` config hatası için.
-- Çıktı: `INDEX_DIR` (`src/paths.py`) proje kökündeki `index/`, `0700`; CSV/meta `0600`; hata durumunda temizlik yapılır. `unique_path` atomik (`O_CREAT|O_EXCL`), `csv_cell` formül enjeksiyonunu engeller, TC/log/meta maskelenir.
+- Çıktı: `INDEX_DIR` (`src/paths.py`) proje kökündeki `index/`, `0700`; CSV/meta `0600`; hata durumunda temizlik yapılır. `unique_path` atomik (`O_CREAT|O_EXCL`), `csv_cell` formül enjeksiyonunu engeller, TC/log/meta maskelenir. `BaseApp.run()` açılışta `cleanup_index()` çağırır: eşleşen CSV'si olmayan `.meta.txt` her zaman silinir; `DATAPROPHET_INDEX_TTL_DAYS` (gün, varsayılan kapalı) ayarlanırsa süresi dolmuş CSV+meta birlikte silinir.
 - GUI: `BaseApp` istemci başına durumu taşır (`_busy`, `_confirming`, `_active_jobs`, `_closed`), CSV bağlantı rotalarını (`result_link`, `_csv_urls`, `_offer_csv`) ve `_requested_limit` mantığını yönetir; `DataProphetApp` ana UI, `Old101App` 101 UI; ikisi de arama ve soy ağacı sonucu için CSV linki sunar. `run.io_bound` NiceGUI executor'una yatar; uygulama kendi `ThreadPoolExecutor`/`root.after` kullanmaz. İstemciler ayrı controller'lardır; havuzlar sınıf düzeyinde paylaşılır.
-- 101 farkı: `Old101Service` işlem başına raw `mysql.connector` bağlantısı açar/kapar; `OLD101` yoksa `DATABASE`'a düşer; `GSMDATA` için `GsmStore` kullanır; arama/aile CSV çıktısı üretir. 101 araması da `.meta.txt` yazar; kriterler `format_criteria` ile maskelenir, CSV'ye kriter satırı eklenmez.
+- 101 farkı: `Old101Service` işlem başına raw `mysql.connector` bağlantısı açar/kapar; `OLD101` yoksa `DATABASE`'a düşer; `GSMDATA` için `GsmStore` kullanır; arama/aile CSV çıktısı üretir. 101 araması da `.meta.txt` yazar; kriterler `format_criteria` ile maskelenir, CSV'ye kriter satırı eklenmez. Arama tek sorgulu akıtmalı cursor (`buffered=False` + `fetchmany`), sınır SQL `LIMIT` ile uygulanır; `LIMIT/OFFSET` sayfalaması yoktur (OFFSET maliyeti ve ORDER BY'siz sıra değişkenliği nedeniyle).
+- Aile ağacı: `IN (%s...)` listeleri `IN_CHUNK_SIZE=500` ile parçalanır; aynı TC tekrarları tekilleştirilir. Gerçek veride ebeveyn başına çocuk sayısı çoğunlukla <30, uç değer 4586.
 
 ## Key Directories
 
@@ -65,8 +66,8 @@ uv run python dev/scripts/mutation.py --threshold 85
 - `src/services/base.py` — `BaseService`, `QueryError`, SQL builder'ları, `iter_query`.
 - `src/services/search.py`, `family.py`, `gsm.py` — arama, aile ağacı, GSM.
 - `src/models.py` — `DB_FIELDS_LIST`, `SEARCH_FIELDS_MAP`, `FAMILY_COLUMNS`, `Person`.
-- `src/utils.py` — `write_csv`, `csv_cell`, `mask_tc`, `unique_path`, `coerce_ints`.
-- `src/paths.py` — `CONFIG_PATH`, `INDEX_DIR`, env adları.
+- `src/utils.py` — `write_csv`, `csv_cell`, `mask_tc`, `unique_path`, `coerce_ints`, `batched`, `cleanup_index`.
+- `src/paths.py` — `CONFIG_PATH`, `INDEX_DIR`, env adları (`INDEX_TTL_ENV`, `index_ttl_days`).
 - `src/old101/service.py`, `ui.py` — 101 servisi/UI.
 - `tests/` — 11 test modülü; `tests/__init__.py` canlı-test kapısı.
 - `dev/scripts/docs_check.py`, `dev/scripts/mutation.py`, `dev/scripts/mariadb-local.sh` (dev-only).
@@ -83,9 +84,9 @@ uv run python dev/scripts/mutation.py --threshold 85
 
 ## Testing & QA
 
-- Framework: stdlib `unittest`; komut `uv run python -m unittest discover -s tests -t .` (`-t .` gerekli, `tests` paketi import ediliyor). Mevcut: 382 test, 2 canlı DB atlama, ~1.4 s.
+- Framework: stdlib `unittest`; komut `uv run python -m unittest discover -s tests -t .` (`-t .` gerekli, `tests` paketi import ediliyor). Mevcut: 401 test, 2 canlı DB atlama, ~1.4 s.
 - Testler tarayıcı/Playwright/Docker yok; GUI testleri `nicegui.ui.Client(page("/"))` + fake dialog/`inline_io`; servisler fake cursor/connection; old101 fake DB.
-- Coverage: branch, `source = src`, omit yalnız `src/main.py` ve `src/__main__.py`; `fail_under = 90`. CI ayrıca `src/services/*,src/gui.py,src/old101/*` için %90 ikinci kapı. Mevcut yerel: %98 (1238 stmt, 326 branch). `src/old101/ui.py` kapsamda.
+- Coverage: branch, `source = src`, omit yalnız `src/main.py` ve `src/__main__.py`; `fail_under = 90`. CI ayrıca `src/services/*,src/gui.py,src/old101/*` için %90 ikinci kapı. Mevcut yerel: %98 (1314 stmt, 358 branch). `src/old101/ui.py` kapsamda.
 - Canlı testler: `DP_TEST_TC`, `DP_TEST_MOTHER_TC`, `DP_TEST_SECOND_TC` ve ulaşılabilir `FULLDATA` gerekir; `_live_ready()` import zamanında hesaplanır. Sadece `TestSearchLive` (2 test) canlıdır; `DP_TEST_TC` gerçekten kullanılan tek değişken, diğerleri kapı için okunur. Bogus TC atlamaz, `count == 1` beklentisini bozar.
 - Mutation: 10 modül; `MODULE_TESTS` eşlemesi `utils->test_utils`, `models->test_models`, `paths->test_paths`, `database->test_database`, `base->test_services+test_search`, `search->test_search`, `family->test_family`, `gsm->test_gsm`, `gui->test_gui`, `old101/ui->test_old101`. GUI/old101 UI yalnız davranış fonksiyonları; `BitOr` anotasyon mutantları filtrelenir; geçici kopyada çalışır; oturumlar `SHARD_SIZE=10` work_item'lık parçalara bölünüp `--jobs` (varsayılan çekirdek sayısı, en fazla 16) ile paralel koşar; test zaman aşımı 8s. Toplam skor %85 eşiği; eksik `work_results`/baseline başarısızlığında exit 1. Sadece toplam skor kapatılır, modül bazlı zorlanmaz. Yerel tam koşu ~85s (6 işçiyle ~110s).
 - Docs gate: `dev/scripts/docs_check.py` README'deki `uv run` komutlarını/portlarını pyproject ve kaynaklarla karşılaştırır, Tk kalıntılarını "eski Tk dönemi" etiketi olmadan reddeder; CI'da çalışır. AGENTS.md'i kontrol etmez.

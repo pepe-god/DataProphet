@@ -65,6 +65,22 @@ class FakeCursor:
         self.executed: list[tuple[str, tuple]] = []
         self.closed = False
         self.fail_on_call = None
+        self.fail_on_fetch = None
+        self.close_error: Exception | None = None
+        self.fetch_sizes: list[int] = []
+        self._fetch_offset = 0
+
+    def fetchmany(self, size):
+        """Akıtmalı aramayı taklit eder; SQL LIMIT'i de uygular."""
+        self.fetch_sizes.append(size)
+        if self.fail_on_fetch == len(self.fetch_sizes):
+            raise RuntimeError("fetch boom")
+        rows = self.db.search_rows
+        if "LIMIT %s" in self.query:
+            rows = rows[: int(self.params[-1])]
+        batch = rows[self._fetch_offset : self._fetch_offset + size]
+        self._fetch_offset += len(batch)
+        return batch
 
     def execute(self, query, params=()):
         self.query = query
@@ -107,6 +123,8 @@ class FakeCursor:
 
     def close(self):
         self.closed = True
+        if self.close_error is not None:
+            raise self.close_error
 
 
 class FakeConnection:
@@ -251,9 +269,8 @@ class ServiceTestCase(unittest.TestCase):
         }
         return people
 
-    def _pages(self, queries):
-        """``LIMIT %s OFFSET %s`` sorgularının (limit, offset) parametreleri."""
-        return [tuple(params[-2:]) for query, params in queries if "LIMIT %s OFFSET %s" in query]
+    def _search_cursor(self):
+        return self.db.connections[0].cursors[0]
 
     def test_connect_error_is_wrapped(self):
         broken = Old101Service(connect=Mock(side_effect=RuntimeError("no db")))
@@ -369,7 +386,7 @@ class ServiceTestCase(unittest.TestCase):
 
     def test_search_paginates_and_writes_metadata(self):
         self.db.search_rows = [person(f"2000000000{i}", "Ali", adi="=BAD") for i in range(3)]
-        with patch.object(old_service, "PAGE_SIZE", 2):
+        with patch.object(old_service, "FETCH_BATCH", 2):
             path, count, duration = self.service.search(
                 {
                     "Adı": "  Ali  ",
@@ -389,28 +406,47 @@ class ServiceTestCase(unittest.TestCase):
         self.assertIn("ADI=***", meta)
         self.assertIn("DOGUMTARIHI=***", meta)
         self.assertNotIn("=HYPERLINK", meta)
-        queries = [q for q, _ in self.db.connections[0].cursors[0].executed]
+        cursor = self._search_cursor()
+        queries = [q for q, _ in cursor.executed]
+        self.assertEqual(len(queries), 1)
+        self.assertNotIn("OFFSET", queries[0])
         self.assertTrue(any("LEFT(DOGUMTARIHI, 4) = %s" in q for q in queries))
         self.assertTrue(any("ANNEADI LIKE %s ESCAPE '\\\\'" in q for q in queries))
-        self.assertEqual(len([q for q in queries if "LIMIT %s OFFSET %s" in q]), 2)
+        self.assertEqual(cursor.fetch_sizes, [2, 2, 2])
 
-    def test_search_limit_page_boundaries(self):
+    def test_search_applies_sql_limit_and_consumes_to_eof(self):
         cases = (
-            (5, 3, [(2, 0), (1, 2)], 3),
-            (3, 10, [(2, 0), (2, 2)], 3),
-            (4, 4, [(2, 0), (2, 2)], 4),
+            (5, 3, [2, 2, 2], 3),
+            (3, 10, [2, 2, 2], 3),
+            (4, 4, [2, 2, 2], 4),
         )
-        for rows, limit, pages, count in cases:
+        for rows, limit, fetch_sizes, count in cases:
             with self.subTest(rows=rows, limit=limit):
                 self.db = FakeDB(search_rows=[person(f"200000000{i}", "Ali") for i in range(rows)])
                 service = Old101Service(connect=self.db.connect)
-                with patch.object(old_service, "PAGE_SIZE", 2):
+                with patch.object(old_service, "FETCH_BATCH", 2):
                     path, actual_count, duration = service.search({"Adı": "Ali"}, limit=limit)
                 self.assertEqual(actual_count, count)
                 self.assertGreaterEqual(duration, 0)
-                self.assertEqual(self._pages(self.db.connections[0].cursors[0].executed), pages)
+                cursor = self._search_cursor()
+                query, params = cursor.executed[0]
+                self.assertIn("LIMIT %s", query)
+                self.assertNotIn("OFFSET", query)
+                self.assertEqual(params[-1], limit)
+                self.assertEqual(cursor.fetch_sizes, fetch_sizes)
                 meta = Path(f"{path}.meta.txt").read_text(encoding="utf-8")
                 self.assertIn(f"satir\t{count}", meta)
+
+    def test_search_streams_every_row_including_duplicate_tcs(self):
+        # TC tekil olmayabilir: satırları anahtar üzerinden sayfalarsak tekrarlar kaybolur.
+        self.db.search_rows = [person("10000000001", "Ali") for _ in range(5)]
+        with patch.object(old_service, "FETCH_BATCH", 2):
+            path, count, _ = self.service.search({"Adı": "Ali"})
+        self.assertEqual(count, 5)
+        self.assertEqual(len(Path(path).read_text(encoding="utf-8").splitlines()), 6)
+        cursor = self._search_cursor()
+        self.assertEqual(len(cursor.executed), 1)
+        self.assertNotIn("OFFSET", cursor.executed[0][0])
 
     def test_search_removes_partial_file_on_query_error(self):
         self.db.search_rows = [person(f"2000000000{i}", "Ali") for i in range(4)]
@@ -425,6 +461,33 @@ class ServiceTestCase(unittest.TestCase):
             broken.search({"Adı": "Ali"})
         self.assertEqual(list(self.root.glob("search_*.csv")), [])
         self.assertTrue(conn.closed)
+
+    def test_fetch_failure_is_wrapped_and_partial_file_removed(self):
+        self.db.search_rows = [person(f"200000000{i}", "Ali") for i in range(4)]
+        conn = FakeConnection(self.db)
+        cursor = FakeCursor(self.db)
+        cursor.fail_on_fetch = 1
+        conn.cursor = Mock(return_value=cursor)
+        self.db.connect = Mock(return_value=conn)
+        broken = Old101Service(connect=self.db.connect)
+        with self.assertRaisesRegex(Old101Error, "Sorgu hatası"):
+            broken.search({"Adı": "Ali"})
+        self.assertEqual(list(self.root.glob("search_*.csv")), [])
+        self.assertTrue(conn.closed)
+        self.assertTrue(cursor.closed)
+
+    def test_cursor_close_failure_does_not_mask_search_result(self):
+        self.db.search_rows = [person("2000000000", "Ali")]
+        conn = FakeConnection(self.db)
+        cursor = FakeCursor(self.db)
+        cursor.close_error = RuntimeError("close boom")
+        conn.cursor = Mock(return_value=cursor)
+        self.db.connect = Mock(return_value=conn)
+        service = Old101Service(connect=self.db.connect)
+        path, count, _ = service.search({"Adı": "Ali"})
+        self.assertEqual(count, 1)
+        self.assertTrue(Path(path).exists())
+        self.assertTrue(cursor.closed)
 
     def test_gsm_connect_failure_closes_main_connection(self):
         self.make_family_db()
@@ -771,6 +834,7 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
         with (
             patch("src.gui.app.on_shutdown") as on_shutdown,
             patch("src.gui.ui.run") as ui_run,
+            patch("src.gui.cleanup_index"),
         ):
             app.run(port=9090, show=False)
             on_shutdown.assert_called_once()

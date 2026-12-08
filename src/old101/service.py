@@ -1,4 +1,5 @@
 import configparser
+import contextlib
 import logging
 import os
 import time
@@ -68,7 +69,8 @@ CSV_HEADER_SEARCH = [
     "Uyruk",
 ]
 CSV_HEADER_TREE = ["Kategori", *CSV_HEADER_SEARCH, "GSM"]
-PAGE_SIZE = 5000
+# Tek sorgulu akıtmalı aramada her `fetchmany` çağrısının satır sayısı.
+FETCH_BATCH = 5000
 
 
 class Old101Error(RuntimeError):
@@ -293,34 +295,44 @@ class Old101Service:
 
         clauses, params = build_conditions(conds)
         query = f"SELECT {', '.join(FIELDS)} FROM `101m` WHERE {' AND '.join(clauses)}"
+        # Sınırı sunucuda uygula: akıtmalı cursor'da istemci erken durursa
+        # mysql-connector okunmamış sonuç nedeniyle close() sırasında hata verir.
+        if limit is not None:
+            query += " LIMIT %s"
+            params.append(max(0, limit))
 
         main_cfg, _ = read_config(self.config_path)
-        path = self._target(f"search_{time.strftime('%Y%m%d_%H%M%S')}.csv")
         conn = self._connect(main_cfg)
         start = time.monotonic()
         count = 0
         try:
-            cursor = conn.cursor(dictionary=True)
+            # Tek sorgu, sunucu tarafında akıtılır: OFFSET sayfalaması 100M satırlık
+            # tabloda her sayfayı baştan tarar; ORDER BY yoksa satır sırası da garanti değil.
+            cursor = conn.cursor(dictionary=True, buffered=False)
             try:
+                try:
+                    cursor.execute(query, tuple(params))
+                except Exception as exc:
+                    LOG.error("Sorgu hatası: %s", exc)
+                    raise Old101Error(f"Sorgu hatası: {exc}") from exc
+
+                # Sorgu başarıyla başladıktan sonra çıktı adını ayırır: hatalı sorgu
+                # durumunda boş bir CSV dosyası geride kalmaz.
+                path = self._target(f"search_{time.strftime('%Y%m%d_%H%M%S')}.csv")
 
                 def rows():
                     nonlocal count
-                    offset = 0
-                    while limit is None or offset < limit:
-                        page_size = PAGE_SIZE if limit is None else min(PAGE_SIZE, limit - offset)
-                        batch = self._rows(
-                            cursor,
-                            f"{query} LIMIT %s OFFSET %s",
-                            (*params, page_size, offset),
-                        )
+                    while True:
+                        try:
+                            batch = cursor.fetchmany(FETCH_BATCH)
+                        except Exception as exc:
+                            LOG.error("Sorgu hatası: %s", exc)
+                            raise Old101Error(f"Sorgu hatası: {exc}") from exc
                         if not batch:
                             break
                         for row in batch:
-                            yield [csv_cell(row.get(field, "")) for field in FIELDS]
                             count += 1
-                        offset += len(batch)
-                        if len(batch) < page_size:
-                            break
+                            yield [csv_cell(row.get(field, "")) for field in FIELDS]
 
                 def metadata():
                     # Satırlar tüketildikten sonra hesaplanır; count/süre ancak o zaman kesinleşir.
@@ -333,7 +345,10 @@ class Old101Service:
 
                 write_csv(path, CSV_HEADER_SEARCH, rows(), metadata_factory=metadata)
             finally:
-                cursor.close()
+                # Akıtma yarıda kesilirse mysql-connector close() sırasında
+                # "Unread result" verir; asıl CSV/sorgu hatasını maskelemesin.
+                with contextlib.suppress(Exception):
+                    cursor.close()
         finally:
             conn.close()
         return str(path), count, time.monotonic() - start

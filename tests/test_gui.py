@@ -1,4 +1,5 @@
 import asyncio
+import os
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -15,6 +16,7 @@ from src.gui import (
     DataProphetApp,
 )
 from src.models import SEARCH_FIELDS_MAP
+from src.paths import INDEX_TTL_ENV
 from src.services.base import QueryError
 
 VALID_TC = "12345678901"
@@ -589,7 +591,11 @@ class TestLifecycle(GuiTestCase):
 
     async def test_run_starts_server_and_registers_shutdown(self):
         app = self.make_app()
-        with patch("src.gui.app.on_shutdown") as on_shutdown, patch("src.gui.ui.run") as ui_run:
+        with (
+            patch("src.gui.app.on_shutdown") as on_shutdown,
+            patch("src.gui.ui.run") as ui_run,
+            patch("src.gui.cleanup_index") as cleanup,
+        ):
             app.run(port=9000, show=False)
             on_shutdown.assert_called_once()
             shutdown = on_shutdown.call_args.args[0]
@@ -601,12 +607,25 @@ class TestLifecycle(GuiTestCase):
                 root()
             client.build.assert_called_once_with()
             shutdown()
+        cleanup.assert_called_once()
+        self.assertEqual(cleanup.call_args.kwargs, {"ttl_days": None})
         client.destroy.assert_called_once_with()
         ui_run.assert_called_once()
         self.assertEqual(
             (kwargs["host"], kwargs["port"], kwargs["show"], kwargs["reload"]),
             ("127.0.0.1", 9000, False, False),
         )
+
+    async def test_run_applies_ttl_from_environment(self):
+        app = self.make_app()
+        with (
+            patch.dict(os.environ, {INDEX_TTL_ENV: "7"}),
+            patch("src.gui.app.on_shutdown"),
+            patch("src.gui.ui.run"),
+            patch("src.gui.cleanup_index") as cleanup,
+        ):
+            app.run(port=9000, show=False)
+        self.assertEqual(cleanup.call_args.kwargs, {"ttl_days": 7.0})
 
     async def test_remote_host_requires_explicit_opt_in(self):
         app = self.make_app()

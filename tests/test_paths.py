@@ -24,6 +24,31 @@ class TestPathConstants(unittest.TestCase):
         self.assertTrue(paths.PROJECT_ROOT.is_absolute())
 
 
+class TestIndexTtlDays(unittest.TestCase):
+    def setUp(self):
+        self.env = mock.patch.dict(os.environ)
+        self.env.start()
+        os.environ.pop(paths.INDEX_TTL_ENV, None)
+        self.addCleanup(self.env.stop)
+
+    def test_disabled_when_unset_or_empty(self):
+        self.assertIsNone(paths.index_ttl_days())
+        os.environ[paths.INDEX_TTL_ENV] = "  "
+        self.assertIsNone(paths.index_ttl_days())
+
+    def test_parses_positive_days(self):
+        os.environ[paths.INDEX_TTL_ENV] = " 7 "
+        self.assertEqual(paths.index_ttl_days(), 7.0)
+        os.environ[paths.INDEX_TTL_ENV] = "0.5"
+        self.assertEqual(paths.index_ttl_days(), 0.5)
+
+    def test_invalid_and_nonpositive_are_disabled(self):
+        for raw in ("abc", "0", "-3"):
+            with self.subTest(raw=raw):
+                os.environ[paths.INDEX_TTL_ENV] = raw
+                self.assertIsNone(paths.index_ttl_days())
+
+
 class TestEnsureIndexDir(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
