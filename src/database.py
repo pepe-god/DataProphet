@@ -8,7 +8,6 @@ from typing import ClassVar
 import mysql.connector.pooling
 
 from .paths import CONFIG_ENV, CONFIG_PATH
-from .utils import INT_PARAMS as INT_PARAMS
 from .utils import coerce_ints
 
 # Havuz kurulumuna ait anahtarlar config dosyasından havuza geçmez
@@ -53,52 +52,48 @@ def _close_pool(pool: object) -> None:
 
 
 class DatabaseProvider:
-    """Veritabanı bağlantı havuzlarını yöneten ortak sağlayıcı."""
+    """Veritabanı bağlantı havuzlarını yöneten ortak sağlayıcı.
 
-    _pools: ClassVar[dict[tuple[str, str], mysql.connector.pooling.MySQLConnectionPool]] = {}
+    Config ilk kullanımda bir kez yüklenir; yol değişikliği `closeall()` sonrası
+    geçerli olur. Tüm havuzlar tek kilitle korunur.
+    """
+
+    _pools: ClassVar[dict[str, mysql.connector.pooling.MySQLConnectionPool]] = {}
     _config: ClassVar[configparser.ConfigParser | None] = None
     _config_path: ClassVar[str | None] = None
-    _config_lock: ClassVar[threading.Lock] = threading.Lock()
-    _pools_lock: ClassVar[threading.Lock] = threading.Lock()
+    _lock: ClassVar[threading.Lock] = threading.Lock()
 
     @classmethod
-    def _close_pools_for(cls, path: str) -> None:
-        with cls._pools_lock:
-            for (pool_path, section), pool in list(cls._pools.items()):
-                if pool_path != path:
-                    continue
-                with contextlib.suppress(Exception):
-                    _close_pool(pool)
-                del cls._pools[(pool_path, section)]
+    def _load_locked(cls) -> tuple[configparser.ConfigParser, str]:
+        """Kilit altında: config yoksa yükler."""
+        config, path = cls._config, cls._config_path
+        if config is None or path is None:
+            path = _config_path()
+            config = _load_config(path)
+            cls._config = config
+            cls._config_path = path
+        return config, path
 
     @classmethod
     def _get_config(cls) -> tuple[configparser.ConfigParser, str]:
-        """Config'i yol bazında önbellekler; yol değişince eski havuzları kapatır."""
-        path = _config_path()
-        with cls._config_lock:
-            if cls._config is None or cls._config_path != path:
-                if cls._config_path and cls._config_path != path:
-                    cls._close_pools_for(cls._config_path)
-                cls._config = _load_config(path)
-                cls._config_path = path
-            return cls._config, path
+        with cls._lock:
+            return cls._load_locked()
+
+    @classmethod
+    def has_section(cls, section: str) -> bool:
+        config, _ = cls._get_config()
+        return section in config
 
     @classmethod
     def get_pool(cls, section: str) -> mysql.connector.pooling.MySQLConnectionPool:
-        """Yol+bölüm için tekil havuzu döndürür (çift kontrollü kilit)."""
-        config, path = cls._get_config()
-        if section not in config:
-            raise ConfigError(f"'{section}' bölümü yok: {path}")
-        key = (path, section)
-        pool = cls._pools.get(key)
-        if pool is not None:
-            return pool
-
-        with cls._pools_lock:
-            pool = cls._pools.get(key)
+        """Bölüm için tekil havuzu döndürür."""
+        with cls._lock:
+            pool = cls._pools.get(section)
             if pool is not None:
                 return pool
-
+            config, path = cls._load_locked()
+            if section not in config:
+                raise ConfigError(f"'{section}' bölümü yok: {path}")
             db_params = _db_params(config, section)
             try:
                 pool = mysql.connector.pooling.MySQLConnectionPool(
@@ -110,8 +105,7 @@ class DatabaseProvider:
             except Exception as e:
                 logging.exception(f"'{section}' havuzu oluşturulurken hata")
                 raise ConnectionError(f"'{section}' havuzu oluşturulamadı: {e}") from e
-
-            cls._pools[key] = pool
+            cls._pools[section] = pool
             logging.info(f"'{section}' için bağlantı havuzu oluşturuldu.")
             return pool
 
@@ -123,11 +117,10 @@ class DatabaseProvider:
     @classmethod
     def closeall(cls) -> None:
         """Tüm havuzları kapatır ve config önbelleğini sıfırlar."""
-        with cls._pools_lock:
+        with cls._lock:
             for pool in cls._pools.values():
                 with contextlib.suppress(Exception):
                     _close_pool(pool)
             cls._pools.clear()
-        with cls._config_lock:
             cls._config = None
             cls._config_path = None

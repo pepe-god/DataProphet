@@ -43,10 +43,7 @@ class _FakeFamily(FamilyService):
 
     def __init__(self):
         super().__init__()
-        self.conn = object()
-        self.conn_missing = False
-        self.conn_requests = []
-        self.conn_rows = []
+        self.full_error = None
         self.full_rows = []
         self.full_queue = []
         self.address_rows = []
@@ -54,18 +51,10 @@ class _FakeFamily(FamilyService):
         self.gsm_error = None
         self.calls = []
 
-    def _get_connection(self, section):
-        self.conn_requests.append(section)
-        if self.conn_missing:
-            raise QueryError(f"[{section}] bağlantı kurulamadı: bağlantı havuzu yok")
-        return contextlib.nullcontext(self.conn)
-
-    def execute_query_with_conn(self, conn, query, params=()):
-        self.calls.append(("conn", query, params))
-        return list(self.conn_rows)
-
     def execute_query(self, section, query, params=()):
         self.calls.append((section, query, params))
+        if section == "FULLDATA" and self.full_error is not None:
+            raise self.full_error
         if section == "ADRESSDATA":
             return list(self.address_rows)
         if section == "GSMDATA":
@@ -87,7 +76,6 @@ class TestGetFullPerson(unittest.TestCase):
             with self.subTest(tc=tc):
                 self.assertIsNone(service.get_full_person(tc))
         self.assertEqual(service.calls, [])
-        self.assertEqual(service.conn_requests, [])
 
     def test_cache_hit_returns_cached_person_without_queries(self):
         service = _FakeFamily()
@@ -96,12 +84,11 @@ class TestGetFullPerson(unittest.TestCase):
         self.assertIs(service.get_full_person(TC_MAIN), cached)
         self.assertEqual(service.calls, [])
 
-    def test_missing_connection_raises_query_error(self):
+    def test_fulldata_error_raises_without_address_query(self):
         service = _FakeFamily()
-        service.conn_missing = True
+        service.full_error = QueryError("[FULLDATA] bağlantı kurulamadı: havuz yok")
         with self.assertRaises(QueryError):
             service.get_full_person(TC_MAIN)
-        self.assertEqual(service.conn_requests, ["FULLDATA"])
         self.assertEqual(service.section_calls("ADRESSDATA"), [])
 
     def test_missing_row_returns_none_and_is_not_cached(self):
@@ -112,7 +99,7 @@ class TestGetFullPerson(unittest.TestCase):
 
     def test_full_row_gets_cleaned_address_and_gsm_list(self):
         service = _FakeFamily()
-        service.conn_rows = [_row(TC_MAIN, ad="ALİ", soyad="YILMAZ")]
+        service.full_rows = [_row(TC_MAIN, ad="ALİ", soyad="YILMAZ")]
         service.address_rows = [{"GUNCELADRES": "Atatürk Mah. 5. Sokak No: 12 Daire: 3"}]
         service.gsm_rows = [{"GSM": "5551112233"}, {"GSM": ""}]
 
@@ -123,7 +110,7 @@ class TestGetFullPerson(unittest.TestCase):
         self.assertEqual(person.GUNCELADRES, "Atatürk Mah. 5. Sokak No:")
         self.assertEqual(person.GSM_LIST, ["5551112233"])
         self.assertIs(service._person_cache[TC_MAIN], person)
-        query, params = service.section_calls("conn")[0][1:]
+        query, params = service.section_calls("FULLDATA")[0][1:]
         self.assertIn("FROM `109m` WHERE TC = %s", query)
         self.assertEqual(params, (TC_MAIN,))
         self.assertEqual(service.section_calls("ADRESSDATA")[0][2], (TC_MAIN,))
@@ -131,7 +118,7 @@ class TestGetFullPerson(unittest.TestCase):
 
     def test_first_full_row_and_first_address_are_used(self):
         service = _FakeFamily()
-        service.conn_rows = [
+        service.full_rows = [
             _row(TC_MAIN, ad="İLK"),
             _row(TC_MAIN, ad="SON"),
         ]
@@ -147,7 +134,7 @@ class TestGetFullPerson(unittest.TestCase):
 
     def test_second_call_returns_same_instance_without_queries(self):
         service = _FakeFamily()
-        service.conn_rows = [_row(TC_MAIN)]
+        service.full_rows = [_row(TC_MAIN)]
         first = service.get_full_person(TC_MAIN)
         call_count = len(service.calls)
 
@@ -156,14 +143,14 @@ class TestGetFullPerson(unittest.TestCase):
 
     def test_missing_address_row_leaves_empty_defaults(self):
         service = _FakeFamily()
-        service.conn_rows = [_row(TC_MAIN)]
+        service.full_rows = [_row(TC_MAIN)]
         person = service.get_full_person(TC_MAIN)
         self.assertEqual(person.GUNCELADRES, "")
         self.assertEqual(person.GSM_LIST, [])
 
     def test_gsm_lookup_error_is_logged_and_yields_empty_list(self):
         service = _FakeFamily()
-        service.conn_rows = [_row(TC_MAIN)]
+        service.full_rows = [_row(TC_MAIN)]
         service.gsm_error = QueryError("gsm tablosu yok")
 
         with self.assertLogs(level="WARNING") as logs:
@@ -175,7 +162,7 @@ class TestGetFullPerson(unittest.TestCase):
 
     def test_unexpected_gsm_error_propagates(self):
         service = _FakeFamily()
-        service.conn_rows = [_row(TC_MAIN)]
+        service.full_rows = [_row(TC_MAIN)]
         service.gsm_error = RuntimeError("beklenmeyen hata")
         with self.assertRaises(RuntimeError):
             service.get_full_person(TC_MAIN)
@@ -497,7 +484,7 @@ class TestMaterializeOne(unittest.TestCase):
 
     def test_full_person_and_resolve_share_cache(self):
         service = _FakeFamily()
-        service.conn_rows = [_row(TC_MAIN, ad="TAM")]
+        service.full_rows = [_row(TC_MAIN, ad="TAM")]
         full = service.get_full_person(TC_MAIN)
         resolved = service._resolve_person(_row(TC_MAIN, ad="ÇÖZÜM"), {}, {})
         self.assertIs(resolved, full)
@@ -779,15 +766,15 @@ class TestGenerateTree(unittest.TestCase):
         service._person_cache[TC_MAIN] = Person(TC=TC_MAIN, AD="ESKİ")
         saved = {}
         main = Person(TC=TC_MAIN, AD="AD", SOYAD="SOYAD")
-        with _patch_tree_parts(
-            service,
-            get_full_person={"return_value": main},
-            save_to_csv={
-                "side_effect": lambda filename, header, rows: saved.update(
+        with (
+            _patch_tree_parts(service, get_full_person={"return_value": main}) as parts,
+            patch(
+                "src.services.family.write_csv",
+                side_effect=lambda filename, header, rows: saved.update(
                     filename=filename, header=header, rows=rows
-                )
-            },
-        ) as parts:
+                ),
+            ),
+        ):
             result = service.generate_tree(TC_MAIN)
 
         expected = self.tmp / "AD_SOYAD_2.csv"
@@ -820,11 +807,8 @@ class TestGenerateTree(unittest.TestCase):
         self._patch_index()
         main = Person(TC=TC_MAIN, AD="ALİ", SOYAD="YILMAZ")
         with (
-            _patch_tree_parts(
-                service,
-                get_full_person={"return_value": main},
-                save_to_csv={"side_effect": QueryError("disk dolu")},
-            ),
+            _patch_tree_parts(service, get_full_person={"return_value": main}),
+            patch("src.services.family.write_csv", side_effect=QueryError("disk dolu")),
             self.assertRaises(QueryError) as ctx,
         ):
             service.generate_tree(TC_MAIN)

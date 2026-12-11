@@ -3,10 +3,10 @@ import logging
 import re
 from collections.abc import Container
 from contextlib import contextmanager
-from typing import Any, NoReturn
+from typing import NoReturn
 
 from ..database import DatabaseProvider
-from ..utils import is_valid_tc, write_csv
+from ..utils import is_valid_tc
 
 WHERE_PARENTS = "ANNETC = %s OR BABATC = %s"
 
@@ -72,10 +72,6 @@ def parent_criteria(
     return f"({' OR '.join(clauses)}) AND TC != %s", [*params, self_tc]
 
 
-def build_parent_criteria(person) -> tuple[str, list]:
-    return parent_criteria(person.ANNETC, person.BABATC, person.TC)
-
-
 class QueryError(RuntimeError):
     """Bağlantı veya sorgu başarısız olduğunda fırlatılır."""
 
@@ -106,16 +102,6 @@ class BaseService:
             except Exception as e:
                 _raise_query_error(query, e, section=section)
 
-    def execute_query_with_conn(self, conn, query: str, params: tuple = ()) -> list[dict]:
-        if not conn:
-            raise QueryError(f"Bağlantı yok, sorgu çalıştırılamadı: {query}")
-        try:
-            with conn.cursor(dictionary=True) as cursor:
-                cursor.execute(query, params)
-                return cursor.fetchall()
-        except Exception as e:
-            _raise_query_error(query, e)
-
     def iter_query(self, section: str, query: str, params: tuple = (), batch_size: int = 5000):
         """Sorgu sonucunu belleğe tamamını almadan parti parti üretir."""
         with self._get_connection(section) as conn:
@@ -139,12 +125,3 @@ class BaseService:
             finally:
                 with contextlib.suppress(Exception):
                     cursor.close()
-
-    def save_to_csv(
-        self,
-        filename: str,
-        header: list[str],
-        rows: list[list[Any]],
-        metadata: dict | None = None,
-    ):
-        return write_csv(filename, header, rows, metadata=metadata)

@@ -12,11 +12,11 @@ from src.services.base import (
     QueryError,
     _raise_query_error,
     build_conditions,
-    build_parent_criteria,
     build_query_condition,
     like_param,
     parent_criteria,
 )
+from src.utils import write_csv
 from tests import _runtime
 
 
@@ -211,31 +211,6 @@ class TestExecuteQuery(unittest.TestCase):
             _raise_query_error("SELECT 1", RuntimeError("x"), "109m")
 
 
-class TestExecuteQueryWithConn(unittest.TestCase):
-    def test_missing_connection_raises_query_error(self):
-        with self.assertRaises(QueryError) as ctx:
-            BaseService().execute_query_with_conn(None, "SELECT 1")
-        self.assertIn("SELECT 1", str(ctx.exception))
-        self.assertIn("Bağlantı yok", str(ctx.exception))
-
-    def test_returns_rows(self):
-        cursor = _FakeCursor(rows=[{"AD": "ALİ"}])
-        conn = _FakeConn(cursor)
-        rows = BaseService().execute_query_with_conn(conn, "SELECT 1", ("p",))
-        self.assertEqual(rows, [{"AD": "ALİ"}])
-        self.assertEqual(cursor.executed, [("SELECT 1", ("p",))])
-        self.assertEqual(conn.cursor_kwargs, [{"dictionary": True}])
-        self.assertTrue(cursor.closed)
-
-    def test_query_error_has_no_section_prefix(self):
-        cursor = _FakeCursor(fail_on_execute=True)
-        with self.assertRaises(QueryError) as ctx:
-            BaseService().execute_query_with_conn(_FakeConn(cursor), "SELECT 3")
-        message = str(ctx.exception)
-        self.assertTrue(message.startswith("sorgu hatası: execute patladı"))
-        self.assertIn("Sorgu: SELECT 3", message)
-
-
 class TestIterQuery(unittest.TestCase):
     def _service(self, cursor):
         return _service_with_conn(self, _FakeConn(cursor))
@@ -396,19 +371,19 @@ class TestBuildQueryCondition(unittest.TestCase):
 class TestBuildParentCriteria(unittest.TestCase):
     def test_invalid_anne_tc_is_skipped(self):
         person = SimpleNamespace(ANNETC="ABC", BABATC="12345678901", TC="12345678901")
-        criteria, params = build_parent_criteria(person)
+        criteria, params = parent_criteria(person.ANNETC, person.BABATC, person.TC)
         self.assertEqual(criteria, "(BABATC = %s) AND TC != %s")
         self.assertEqual(params, ["12345678901", "12345678901"])
 
     def test_both_parents_valid(self):
         person = SimpleNamespace(ANNETC="11111111111", BABATC="12345678901", TC="12345678901")
-        criteria, params = build_parent_criteria(person)
+        criteria, params = parent_criteria(person.ANNETC, person.BABATC, person.TC)
         self.assertEqual(criteria, "(ANNETC = %s OR BABATC = %s) AND TC != %s")
         self.assertEqual(params, ["11111111111", "12345678901", "12345678901"])
 
     def test_no_valid_parents_returns_empty(self):
         person = SimpleNamespace(ANNETC=None, BABATC="", TC="12345678901")
-        self.assertEqual(build_parent_criteria(person), ("", []))
+        self.assertEqual(parent_criteria(person.ANNETC, person.BABATC, person.TC), ("", []))
 
 
 class TestSaveToCsv(unittest.TestCase):
@@ -420,7 +395,7 @@ class TestSaveToCsv(unittest.TestCase):
         self.addCleanup(os.chdir, self._old_cwd)
 
     def test_bare_filename_works_in_cwd(self):
-        result = BaseService().save_to_csv("arama.csv", ["AD", "SOYAD"], [["ALİ", "YILMAZ"]])
+        result = write_csv("arama.csv", ["AD", "SOYAD"], [["ALİ", "YILMAZ"]])
         self.assertEqual(result, "arama.csv")
         self.assertTrue(os.path.exists("arama.csv"))
         with open("arama.csv", encoding="utf-8", newline="") as f:
@@ -429,7 +404,7 @@ class TestSaveToCsv(unittest.TestCase):
         self.assertIn("ALİ,YILMAZ", lines[1])
 
     def test_metadata_sidecar_written(self):
-        BaseService().save_to_csv(
+        write_csv(
             "aile.csv",
             ["AD"],
             [["ALİ"]],
@@ -443,42 +418,31 @@ class TestSaveToCsv(unittest.TestCase):
         self.assertIn("adet\t1", content)
 
     def test_successful_file_is_owner_only(self):
-        BaseService().save_to_csv("izin.csv", ["AD"], [["ALİ"]])
+        write_csv("izin.csv", ["AD"], [["ALİ"]])
         self.assertEqual(stat.S_IMODE(os.stat("izin.csv").st_mode), 0o600)
 
     def test_missing_parent_directories_are_created(self):
         path = os.path.join("alt", "dizin", "arama.csv")
-        self.assertEqual(BaseService().save_to_csv(path, ["AD"], [["ALİ"]]), path)
+        self.assertEqual(write_csv(path, ["AD"], [["ALİ"]]), path)
         self.assertTrue(os.path.isdir(os.path.join("alt", "dizin")))
         self.assertTrue(os.path.exists(path))
 
     def test_existing_parent_directory_is_reused(self):
         os.makedirs("mevcut")
         path = os.path.join("mevcut", "arama.csv")
-        self.assertEqual(BaseService().save_to_csv(path, ["AD"], [["ALİ"]]), path)
+        self.assertEqual(write_csv(path, ["AD"], [["ALİ"]]), path)
         self.assertTrue(os.path.exists(path))
 
     def test_metadata_skipped_when_not_given(self):
-        BaseService().save_to_csv("sade.csv", ["AD"], [["ALİ"]])
+        write_csv("sade.csv", ["AD"], [["ALİ"]])
         self.assertFalse(os.path.exists("sade.csv.meta.txt"))
 
-    def test_metadata_write_failure_removes_csv_and_restricts_it(self):
-        from src.utils import restrict_file as real_restrict_file
-
-        observed = {}
-
-        def _spy(path):
-            real_restrict_file(path)
-            with contextlib.suppress(OSError):
-                observed["mode"] = stat.S_IMODE(os.stat(path).st_mode)
-
+    def test_metadata_write_failure_removes_csv(self):
         with (
             patch("src.utils.write_metadata", side_effect=OSError("disk dolu")),
-            patch("src.utils.restrict_file", side_effect=_spy),
             self.assertRaises(OSError),
         ):
-            BaseService().save_to_csv("meta.csv", ["AD"], [["ALİ"]], metadata={"adet": 1})
-        self.assertEqual(observed["mode"], 0o600)
+            write_csv("meta.csv", ["AD"], [["ALİ"]], metadata={"adet": 1})
         self.assertFalse(os.path.exists("meta.csv"))
         self.assertFalse(os.path.exists("meta.csv.meta.txt"))
 
@@ -488,7 +452,7 @@ class TestSaveToCsv(unittest.TestCase):
             raise RuntimeError("disk doldu")
 
         with self.assertRaises(RuntimeError):
-            BaseService().save_to_csv("bozuk.csv", ["AD"], _rows())
+            write_csv("bozuk.csv", ["AD"], _rows())
         self.assertFalse(os.path.exists("bozuk.csv"))
 
 
@@ -501,13 +465,6 @@ class TestBuildConditions(unittest.TestCase):
         )
         self.assertEqual(clauses, ["AD LIKE %s ESCAPE '\\\\'"])
         self.assertEqual(params, ["%ali\\_"])
-
-    def test_parent_criteria_matches_person_wrapper(self):
-        person = SimpleNamespace(ANNETC="11111111111", BABATC="", TC="12345678901")
-        self.assertEqual(
-            parent_criteria(person.ANNETC, person.BABATC, person.TC),
-            build_parent_criteria(person),
-        )
 
     def test_build_conditions_without_whitelist_rejects_injected_field(self):
         with self.assertRaises(ValueError):

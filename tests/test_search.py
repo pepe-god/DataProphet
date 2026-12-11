@@ -253,10 +253,9 @@ class TestSearchHardening(unittest.TestCase):
         self.assertIn("ESCAPE", clauses[0])
         self.assertEqual(params, ("%ali\\_",))
 
-    def test_output_is_owner_only_even_with_restrict_file_mocked(self):
+    def test_output_is_owner_only(self):
         with tempfile.TemporaryDirectory() as tmp, patched_search(tmp) as patched:
-            with patch("src.utils.restrict_file"):
-                SearchService().search({})
+            SearchService().search({})
             mode = stat.S_IMODE(patched.out.stat().st_mode)
         self.assertEqual(mode, 0o600)
 

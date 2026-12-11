@@ -1,54 +1,25 @@
+# Ortak bağlantı değerleri [DEFAULT] altında; bölümler yalnız veritabanı adını verir.
+[DEFAULT]
+host = localhost
+port = 3307
+user = your_user
+password = your_password
+# pragma: allowlist secret
+charset = utf8mb4
+connect_timeout = 10
+read_timeout = 600
+
 [DATABASE]
-host = localhost
-port = 3307
-user = your_user
-password = your_password
-# pragma: allowlist secret
 database = 109m
-charset = utf8mb4
-connect_timeout = 10
-read_timeout = 600
-
-[OLD101]
-host = localhost
-port = 3307
-user = your_user
-password = your_password
-# pragma: allowlist secret
-database = 101m
-charset = utf8mb4
-connect_timeout = 10
-read_timeout = 600
-
-[GSMDATA]
-host = localhost
-port = 3307
-user = your_user
-password = your_password
-# pragma: allowlist secret
-database = 140gsm
-charset = utf8mb4
-connect_timeout = 10
-read_timeout = 600
-
-[ADRESSDATA]
-host = localhost
-port = 3307
-user = your_user
-password = your_password
-# pragma: allowlist secret
-database = adresv2
-charset = utf8mb4
-connect_timeout = 10
-read_timeout = 600
 
 [FULLDATA]
-host = localhost
-port = 3307
-user = your_user
-password = your_password
-# pragma: allowlist secret
 database = 109m
-charset = utf8mb4
-connect_timeout = 10
-read_timeout = 600
+
+[OLD101]
+database = 101m
+
+[GSMDATA]
+database = 140gsm
+
+[ADRESSDATA]
+database = adresv2

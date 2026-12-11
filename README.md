@@ -57,16 +57,11 @@ Sonuçlar proje kökündeki `index/` klasörüne yazılır:
 
 ## Çıktıların temizlenmesi
 
-Uygulama her açılışta `index/` klasöründe eşleşen CSV'si olmayan `.meta.txt` dosyalarını siler. CSV'ler varsayılan olarak korunur; otomatik silme için `DATAPROPHET_INDEX_TTL_DAYS` ortam değişkenine gün sayısı verin (örneğin 7):
+Uygulama her açılışta `index/` klasöründe eşleşen CSV'si olmayan `.meta.txt` dosyalarını siler. CSV'ler kendiliğinden silinmez; artık çıktıları elle kaldırın:
 
 ```bash
-DATAPROPHET_INDEX_TTL_DAYS=7 uv run data
-# http://localhost:8080
-DATAPROPHET_INDEX_TTL_DAYS=7 uv run old101
-# http://localhost:8081
+rm index/*.csv index/*.meta.txt
 ```
-
-Temizlik açılışta yapılır; süre dolmuş CSV ve `.meta.txt` dosyaları birlikte silinir. Değişken ayarlanmazsa yalnızca yetim `.meta.txt` dosyaları kaldırılır.
 
 ## Dikkat
 

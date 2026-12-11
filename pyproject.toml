@@ -27,7 +27,6 @@ exclude = ["dev/"]
 [dependency-groups]
 dev = [
     "coverage>=7.18.0",
-    "cosmic-ray>=8.9.0",
     "ruff>=0.17.6",
     "ty>=1.2.0",
 ]

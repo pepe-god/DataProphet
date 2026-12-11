@@ -10,23 +10,6 @@ from src.database import ConfigError, DatabaseProvider, _config_path, _load_conf
 from src.paths import CONFIG_PATH
 
 
-class _RacePools(dict):
-    """İlk get çağrısında boş, kilit içindeki ikinci çağrıda dolu görünen sözlük."""
-
-    def __init__(self, section, raced_pool):
-        super().__init__()
-        self._section = section
-        self._raced_pool = raced_pool
-        self.calls = 0
-
-    def get(self, key, default=None):
-        self.calls += 1
-        if self.calls == 1:
-            return None
-        self[key] = self._raced_pool
-        return dict.get(self, key, default)
-
-
 class _LegacyPool:
     """Yalnızca `_remove_connections()` sunan eski havuz."""
 
@@ -43,15 +26,13 @@ class _ProviderTestCase(unittest.TestCase):
         self._saved_pools = DatabaseProvider._pools
         self._saved_config = DatabaseProvider._config
         self._saved_config_path = DatabaseProvider._config_path
-        self._saved_config_lock = DatabaseProvider._config_lock
-        self._saved_pools_lock = DatabaseProvider._pools_lock
+        self._saved_lock = DatabaseProvider._lock
 
         # İzole et: canlı DB testlerinden kalan havuz/önbellek sonucu etkilemesin.
         DatabaseProvider._pools = {}
         DatabaseProvider._config = None
         DatabaseProvider._config_path = None
-        DatabaseProvider._config_lock = threading.Lock()
-        DatabaseProvider._pools_lock = threading.Lock()
+        DatabaseProvider._lock = threading.Lock()
 
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -66,8 +47,7 @@ class _ProviderTestCase(unittest.TestCase):
         DatabaseProvider._pools = self._saved_pools
         DatabaseProvider._config = self._saved_config
         DatabaseProvider._config_path = self._saved_config_path
-        DatabaseProvider._config_lock = self._saved_config_lock
-        DatabaseProvider._pools_lock = self._saved_pools_lock
+        DatabaseProvider._lock = self._saved_lock
 
     def write_config(self, name="test.ini", body=None):
         path = self.tmpdir / name
@@ -125,25 +105,24 @@ class TestGetConfigCache(_ProviderTestCase):
         self.assertIs(first, second)
         self.assertEqual(loader.call_count, 1)
 
-    def test_path_change_triggers_reload(self):
+    def test_env_change_needs_closeall_to_reload(self):
         self.write_config("a.ini", "[FULLDATA]\nhost = bir\n")
         first, _ = DatabaseProvider._get_config()
         self.assertEqual(first["FULLDATA"]["host"], "bir")
 
         self.write_config("b.ini", "[FULLDATA]\nhost = iki\n")
-        second, _ = DatabaseProvider._get_config()
-        self.assertEqual(second["FULLDATA"]["host"], "iki")
-        self.assertEqual(DatabaseProvider._config_path, str(self.tmpdir / "b.ini"))
+        still, _ = DatabaseProvider._get_config()
+        self.assertEqual(still["FULLDATA"]["host"], "bir")
 
-    def test_path_change_reloads_in_any_order(self):
-        self.write_config("b.ini", "[FULLDATA]\nhost = iki\n")
-        DatabaseProvider._get_config()
-
-        self.write_config("a.ini", "[FULLDATA]\nhost = bir\n")
+        DatabaseProvider.closeall()
         config, path = DatabaseProvider._get_config()
-        self.assertEqual(path, str(self.tmpdir / "a.ini"))
-        self.assertEqual(config["FULLDATA"]["host"], "bir")
-        self.assertEqual(DatabaseProvider._config_path, str(self.tmpdir / "a.ini"))
+        self.assertEqual(config["FULLDATA"]["host"], "iki")
+        self.assertEqual(path, str(self.tmpdir / "b.ini"))
+
+    def test_has_section(self):
+        self.write_config(body="[DATABASE]\nhost = 127.0.0.1\n")
+        self.assertTrue(DatabaseProvider.has_section("DATABASE"))
+        self.assertFalse(DatabaseProvider.has_section("OLD101"))
 
     def test_failed_load_is_not_cached(self):
         os.environ["DATAPROPHET_CONFIG"] = str(self.tmpdir / "yok.ini")
@@ -197,7 +176,7 @@ class TestGetPool(_ProviderTestCase):
             second = DatabaseProvider.get_pool("FULLDATA")
         self.assertIs(first, second)
         self.assertEqual(ctor.call_count, 1)
-        self.assertIs(DatabaseProvider._pools[(str(self.tmpdir / "test.ini"), "FULLDATA")], first)
+        self.assertIs(DatabaseProvider._pools["FULLDATA"], first)
 
     def test_missing_section_raises_with_path(self):
         path = self.write_config(body="[DATABASE]\nhost = 127.0.0.1\n")
@@ -239,30 +218,6 @@ class TestGetPool(_ProviderTestCase):
         log_info.assert_called_once()
         self.assertIn("FULLDATA", log_info.call_args.args[0])
 
-    def test_double_checked_lock_returns_race_winner(self):
-        # İlk kontrol boş görür; kilit alındıktan sonra başka iş parçacığının
-        # doldurduğu havuz döner ve yapıcı hiç çağrılmaz.
-        self.write_config()
-        raced_pool = object()
-        fake_pools = _RacePools("FULLDATA", raced_pool)
-        DatabaseProvider._pools = fake_pools
-        with self._patch_pool() as ctor:
-            pool = DatabaseProvider.get_pool("FULLDATA")
-        self.assertIs(pool, raced_pool)
-        self.assertEqual(fake_pools.calls, 2)
-        ctor.assert_not_called()
-
-    def test_config_path_change_opens_new_pool_and_closes_old(self):
-        first_path = self.write_config("a.ini")
-        with self._patch_pool() as ctor:
-            DatabaseProvider.get_pool("FULLDATA")
-            self.write_config("b.ini")
-            DatabaseProvider.get_pool("FULLDATA")
-        self.assertEqual(ctor.call_count, 2)
-        ctor.return_value.closeall.assert_called_once_with()
-        self.assertNotIn((str(first_path), "FULLDATA"), DatabaseProvider._pools)
-        self.assertIn((str(self.tmpdir / "b.ini"), "FULLDATA"), DatabaseProvider._pools)
-
     def test_pool_owned_keys_are_not_passed_to_pool(self):
         self.write_config(body="[FULLDATA]\nhost = 127.0.0.1\npool_size = 3\npool_name = ccc\n")
         with self._patch_pool() as ctor:
@@ -291,16 +246,6 @@ class TestGetPool(_ProviderTestCase):
         self.assertIsNone(DatabaseProvider._config)
         self.assertIsNone(DatabaseProvider._config_path)
 
-    def test_legacy_pool_fallback_on_path_change(self):
-        first_path = self.write_config("a.ini")
-        legacy = _LegacyPool()
-        with self._patch_pool(return_value=legacy):
-            DatabaseProvider.get_pool("FULLDATA")
-            self.write_config("b.ini")
-            DatabaseProvider.get_pool("FULLDATA")
-        self.assertEqual(legacy.removed, 1)
-        self.assertNotIn((str(first_path), "FULLDATA"), DatabaseProvider._pools)
-
     def test_legacy_pool_fallback_on_closeall(self):
         self.write_config()
         legacy = _LegacyPool()
@@ -315,12 +260,11 @@ class TestGetPool(_ProviderTestCase):
         legacy.closeall = "kapalı"
         with self._patch_pool(return_value=legacy):
             DatabaseProvider.get_pool("FULLDATA")
-            self.write_config("b.ini")
-            DatabaseProvider.get_pool("FULLDATA")
+        DatabaseProvider.closeall()
         self.assertEqual(legacy.removed, 1)
 
     def test_two_threads_construct_single_pool(self):
-        path = self.write_config()
+        self.write_config()
         sentinel = object()
         barrier = threading.Barrier(2)
         results: list[object] = []
@@ -345,33 +289,7 @@ class TestGetPool(_ProviderTestCase):
         self.assertIs(results[0], sentinel)
         self.assertIs(results[1], sentinel)
         self.assertEqual(ctor.call_count, 1)
-        self.assertEqual(DatabaseProvider._pools, {(str(path), "FULLDATA"): sentinel})
-
-    def test_pool_key_uses_path_returned_with_config(self):
-        path = self.write_config("a.ini")
-        config = configparser.ConfigParser(interpolation=None)
-        config.read_dict({"FULLDATA": {"host": "127.0.0.1"}})
-        with (
-            mock.patch.object(
-                DatabaseProvider, "_get_config", return_value=(config, str(path))
-            ) as getter,
-            self._patch_pool() as ctor,
-        ):
-            pool = DatabaseProvider.get_pool("FULLDATA")
-        getter.assert_called_once_with()
-        self.assertIs(DatabaseProvider._pools[(str(path), "FULLDATA")], pool)
-        ctor.assert_called_once()
-
-    def test_smaller_path_flips_closes_old_pool_and_key(self):
-        first_path = self.write_config("b.ini")
-        with self._patch_pool() as ctor:
-            DatabaseProvider.get_pool("FULLDATA")
-            self.write_config("a.ini")
-            DatabaseProvider.get_pool("FULLDATA")
-        self.assertEqual(ctor.call_count, 2)
-        ctor.return_value.closeall.assert_called_once_with()
-        self.assertNotIn((str(first_path), "FULLDATA"), DatabaseProvider._pools)
-        self.assertIn((str(self.tmpdir / "a.ini"), "FULLDATA"), DatabaseProvider._pools)
+        self.assertEqual(DatabaseProvider._pools, {"FULLDATA": sentinel})
 
 
 class TestGetConnection(_ProviderTestCase):

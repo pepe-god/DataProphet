@@ -13,16 +13,13 @@ def _numbers(rows: list[dict]) -> list[str]:
 
 
 class GsmStore:
-    """Tekil ve toplu GSM sorgularını yürütür; tekil sonuçları önbellekler."""
+    """Tekil ve toplu GSM sorgularını yürütür."""
 
     def __init__(self, run_query: Query):
         self._run_query = run_query
-        self._cache: dict[str, list[str]] = {}
 
     def for_tc(self, tc: str) -> list[str]:
-        if tc not in self._cache:
-            self._cache[tc] = _numbers(self._run_query(GSM_SINGLE, (tc,)))
-        return self._cache[tc]
+        return _numbers(self._run_query(GSM_SINGLE, (tc,)))
 
     def for_tcs(self, tcs: list[str]) -> dict[str, list[str]]:
         if not tcs:

@@ -51,26 +51,26 @@ SEARCH_FIELDS_MAP = {
     "Cinsiyet": "CINSIYET",
 }
 
-# Soy Ağacı Çıktısı İçin Başlıklar (alan → başlık)
-FAMILY_COLUMNS: dict[str, str] = {
-    "TC": "TC",
-    "AD": "AD",
-    "SOYAD": "SOYAD",
-    "GSM": "GSM",
-    "DOGUMTARIHI": "DOGUMTARIHI",
-    "OLUMTARIHI": "OLUMTARIHI",
-    "DOGUMYERI": "DOGUMYERI",
-    "MEMLEKETIL": "MEMLEKETIL",
-    "MEMLEKETILCE": "MEMLEKETILCE",
-    "MEMLEKETKOY": "MEMLEKETKOY",
-    "ADRESIL": "ADRESIL",
-    "ADRESILCE": "ADRESILCE",
-    "GUNCELADRES": "GUNCELADRES",
-    "MEDENIHAL": "MEDENIHAL",
-    "CINSIYET": "CINSIYET",
-}
+# Soy ağacı çıktısındaki Person alanları; başlıklar alan adlarının kendisidir
+FAMILY_FIELDS = [
+    "TC",
+    "AD",
+    "SOYAD",
+    "GSM",
+    "DOGUMTARIHI",
+    "OLUMTARIHI",
+    "DOGUMYERI",
+    "MEMLEKETIL",
+    "MEMLEKETILCE",
+    "MEMLEKETKOY",
+    "ADRESIL",
+    "ADRESILCE",
+    "GUNCELADRES",
+    "MEDENIHAL",
+    "CINSIYET",
+]
 
-FAMILY_CSV_HEADER = ["Kategori", *FAMILY_COLUMNS.values()]
+FAMILY_CSV_HEADER = ["Kategori", *FAMILY_FIELDS]
 
 
 @dataclass
@@ -116,7 +116,7 @@ class Person:
 
         # Başlık sırasına göre hücreler; GSM birleşik değeri kullanır
         row = [category]
-        for field in FAMILY_COLUMNS:
+        for field in FAMILY_FIELDS:
             row.append(gsm_str if field == "GSM" else getattr(self, field))
 
         # Temizle, sonra formül enjeksiyonunu etkisizleştir

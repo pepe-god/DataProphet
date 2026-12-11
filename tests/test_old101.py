@@ -5,22 +5,16 @@ import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, cast
 from unittest.mock import Mock, patch
 
 from nicegui.client import Client
 from nicegui.page import page
 
+from src.database import ConfigError, DatabaseProvider
 from src.old101 import service as old_service
-from src.old101.service import (
-    CSV_HEADER_TREE,
-    SEARCH_FIELDS,
-    Old101Error,
-    Old101Service,
-    read_config,
-)
+from src.old101.service import CSV_HEADER_TREE, SEARCH_FIELDS, Old101Service
 from src.old101.ui import DEFAULT_RESULT_LIMIT, STATUS_READY, Old101App
-from src.paths import CONFIG_ENV
+from src.services.base import QueryError
 from src.services.gsm import GsmStore
 from src.utils import write_csv
 
@@ -121,6 +115,13 @@ class FakeCursor:
             return [row] if row else []
         return []
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc_info):
+        self.close()
+        return False
+
     def close(self):
         self.closed = True
         if self.close_error is not None:
@@ -155,64 +156,6 @@ class FakeDB:
         return conn
 
 
-class ConfigTestCase(unittest.TestCase):
-    def setUp(self):
-        self.tmp = TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        self.config_path = self.root / "config.ini"
-
-    def write(self, text):
-        self.config_path.write_text(text, encoding="utf-8")
-
-    def test_prefers_old101_section(self):
-        self.write(CONFIG_TEXT)
-        main, gsm = read_config(self.config_path)
-        self.assertEqual(main["database"], "101m")
-        self.assertEqual(gsm["database"], "140gsm")
-
-    def test_falls_back_to_database_section(self):
-        self.write("[DATABASE]\ndatabase = 109m\n\n[GSMDATA]\ndatabase = 140gsm\n")
-        main, gsm = read_config(self.config_path)
-        self.assertEqual(main["database"], "109m")
-        self.assertEqual(gsm["database"], "140gsm")
-
-    def test_integer_options_are_converted(self):
-        self.write(CONFIG_TEXT)
-        main, gsm = read_config(self.config_path)
-        self.assertEqual(main["port"], 3307)
-        self.assertEqual(main["connect_timeout"], 10)
-        self.assertEqual(main["read_timeout"], 600)
-        self.assertEqual(gsm["port"], 3307)
-        self.assertEqual(gsm["connect_timeout"], 10)
-
-    def test_invalid_integer_option_raises(self):
-        self.write(CONFIG_TEXT.replace("connect_timeout = 10", "connect_timeout = on", 1))
-        with self.assertRaisesRegex(Old101Error, "connect_timeout sayı değil"):
-            read_config(self.config_path)
-
-    def test_missing_file_raises(self):
-        with self.assertRaises(Old101Error):
-            read_config(self.root / "missing.ini")
-
-    def test_missing_gsm_section_raises(self):
-        self.write("[OLD101]\ndatabase = 101m\n")
-        with self.assertRaises(Old101Error):
-            read_config(self.config_path)
-
-    def test_missing_main_section_raises(self):
-        self.write("[GSMDATA]\ndatabase = 140gsm\n")
-        with self.assertRaises(Old101Error):
-            read_config(self.config_path)
-
-    def test_env_override_is_used(self):
-        self.write(CONFIG_TEXT)
-        with patch.dict(os.environ, {"DATAPROPHET_CONFIG": str(self.config_path)}):
-            main, gsm = read_config()
-        self.assertEqual(main["database"], "101m")
-        self.assertEqual(gsm["database"], "140gsm")
-
-
 class ServiceTestCase(unittest.TestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()
@@ -221,18 +164,46 @@ class ServiceTestCase(unittest.TestCase):
         self.config_path = self.root / "config.ini"
         self.config_path.write_text(CONFIG_TEXT, encoding="utf-8")
         self.index_patch = patch.object(old_service, "INDEX_DIR", self.root)
-        self.config_patch = patch.object(old_service, "CONFIG_PATH", self.config_path)
         self.index_patch.start()
-        self.config_patch.start()
-        self.env_patch = patch.dict(os.environ)
-        self.env_patch.start()
-        os.environ.pop(CONFIG_ENV, None)
-        self.addCleanup(self.env_patch.stop)
         self.addCleanup(self.index_patch.stop)
-        self.addCleanup(self.config_patch.stop)
+        self.env_patch = patch.dict(os.environ, {"DATAPROPHET_CONFIG": str(self.config_path)})
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
+        DatabaseProvider.closeall()
+        self.addCleanup(DatabaseProvider.closeall)
 
         self.db = FakeDB()
-        self.service = Old101Service(connect=self.db.connect)
+        self._next_conn = None
+        self._conn_by_section = {}
+        self._conn_errors = {}
+        conn_patch = patch.object(
+            DatabaseProvider, "get_connection", side_effect=self._fake_connection
+        )
+        conn_patch.start()
+        self.addCleanup(conn_patch.stop)
+        self.service = Old101Service()
+
+    def _fake_connection(self, section):
+        if section in self._conn_errors:
+            raise self._conn_errors.pop(section)
+        if section in self._conn_by_section:
+            return self._conn_by_section.pop(section)
+        if self._next_conn is not None:
+            conn, self._next_conn = self._next_conn, None
+            return conn
+        conn = FakeConnection(self.db)
+        self.db.connections.append(conn)
+        return conn
+
+    def _broken_conn(self, *, fail_on_call=0, fail_on_fetch=0, close_error=None):
+        conn = FakeConnection(self.db)
+        cursor = FakeCursor(self.db)
+        cursor.fail_on_call = fail_on_call
+        cursor.fail_on_fetch = fail_on_fetch
+        cursor.close_error = close_error
+        conn.cursor = Mock(return_value=cursor)
+        self._next_conn = conn
+        return conn, cursor
 
     def make_family_db(self):
         main = person(VALID_TC, "Ali", mother="20000000001", father="30000000001")
@@ -273,38 +244,27 @@ class ServiceTestCase(unittest.TestCase):
         return self.db.connections[0].cursors[0]
 
     def test_connect_error_is_wrapped(self):
-        broken = Old101Service(connect=Mock(side_effect=RuntimeError("no db")))
-        with self.assertRaisesRegex(Old101Error, "bağlanılamadı"):
-            broken.search({"Adı": "Ali"})
+        self._conn_errors["OLD101"] = RuntimeError("no db")
+        with self.assertRaisesRegex(QueryError, "bağlantı kurulamadı"):
+            self.service.search({"Adı": "Ali"})
+        self.assertEqual(list(self.root.glob("search_*.csv")), [])
 
     def test_query_error_is_wrapped_and_resources_close(self):
-        cursor = FakeCursor(self.db)
-        cursor.fail_on_call = 1
-        conn = FakeConnection(self.db)
-        conn.cursor = Mock(return_value=cursor)
-        self.db.connect = Mock(side_effect=[conn, conn])
-        service = Old101Service(connect=self.db.connect)
-        with self.assertRaisesRegex(Old101Error, "Sorgu hatası"):
-            service.family_tree(VALID_TC)
+        conn, cursor = self._broken_conn(fail_on_call=1)
+        with self.assertRaisesRegex(QueryError, "sorgu hatası"):
+            self.service.family_tree(VALID_TC)
         self.assertTrue(cursor.closed)
         self.assertTrue(conn.closed)
 
     def test_parent_and_gsm_helpers(self):
         self.make_family_db()
-        with cast(Any, self.service._cursors()) as (cursor, gsm_cursor):
-            self.assertIsNone(self.service._parent(cursor, {"ANNETC": "123"}, "ANNETC"))
-            self.assertEqual(self.service._parent_tc({"ANNETC": None}, "ANNETC"), "")
-            gsm = GsmStore(lambda query, params: self.service._rows(gsm_cursor, query, params))
-            self.assertEqual(self.service._gsm(VALID_TC, gsm), "555")
-            before = len(gsm_cursor.executed)
-            self.assertEqual(self.service._gsm(VALID_TC, gsm), "555")
-            self.assertEqual(len(gsm_cursor.executed), before)
-            empty_tc = "99999999999"
-            before_empty = len(gsm_cursor.executed)
-            self.assertEqual(self.service._gsm(empty_tc, gsm), "Yok")
-            self.assertGreater(len(gsm_cursor.executed), before_empty)
-            self.assertEqual(len(self.service._children(cursor, VALID_TC)), 1)
-            self.assertEqual(len(self.service._siblings(cursor, self.db.people[VALID_TC])), 1)
+        self.assertIsNone(self.service._parent({"ANNETC": "123"}, "ANNETC"))
+        self.assertEqual(self.service._parent_tc({"ANNETC": None}, "ANNETC"), "")
+        gsm = GsmStore(lambda query, params: self.service.execute_query("GSMDATA", query, params))
+        self.assertEqual(self.service._gsm(VALID_TC, gsm), "555")
+        self.assertEqual(self.service._gsm("99999999999", gsm), "Yok")
+        self.assertEqual(len(self.service._children(VALID_TC)), 1)
+        self.assertEqual(len(self.service._siblings(self.db.people[VALID_TC])), 1)
 
     def test_cell_sanitizes_formula_and_label_strips(self):
         self.assertEqual(self.service._cell({"ADI": "=BAD"}, "Kategori", "Yok")[2], "'=BAD")
@@ -373,6 +333,17 @@ class ServiceTestCase(unittest.TestCase):
         self.assertEqual(len(list(self.root.glob("Ali_Yaşar*.csv"))), 2)
         self.assertTrue((self.root / "Ali_Yaşar_2.csv").exists())
 
+    def test_main_section_prefers_old101(self):
+        self.assertEqual(self.service._main_section, "OLD101")
+
+    def test_main_section_falls_back_to_database(self):
+        self.config_path.write_text(
+            "[DATABASE]\ndatabase = 109m\n\n[GSMDATA]\ndatabase = 140gsm\n",
+            encoding="utf-8",
+        )
+        DatabaseProvider.closeall()
+        self.assertEqual(self.service._main_section, "DATABASE")
+
     def test_search_validation(self):
         with self.assertRaisesRegex(ValueError, "en az bir"):
             self.service.search({})
@@ -423,7 +394,7 @@ class ServiceTestCase(unittest.TestCase):
         for rows, limit, fetch_sizes, count in cases:
             with self.subTest(rows=rows, limit=limit):
                 self.db = FakeDB(search_rows=[person(f"200000000{i}", "Ali") for i in range(rows)])
-                service = Old101Service(connect=self.db.connect)
+                service = Old101Service()
                 with patch.object(old_service, "FETCH_BATCH", 2):
                     path, actual_count, duration = service.search({"Adı": "Ali"}, limit=limit)
                 self.assertEqual(actual_count, count)
@@ -450,92 +421,68 @@ class ServiceTestCase(unittest.TestCase):
 
     def test_search_removes_partial_file_on_query_error(self):
         self.db.search_rows = [person(f"2000000000{i}", "Ali") for i in range(4)]
-        conn = FakeConnection(self.db)
-        cursor = FakeCursor(self.db)
-        cursor.fail_on_call = 1
-        conn.cursors.append(cursor)
-        conn.cursor = Mock(return_value=cursor)
-        self.db.connect = Mock(return_value=conn)
-        broken = Old101Service(connect=self.db.connect)
-        with self.assertRaisesRegex(Old101Error, "Sorgu hatası"):
-            broken.search({"Adı": "Ali"})
+        conn, _cursor = self._broken_conn(fail_on_call=1)
+        with self.assertRaisesRegex(QueryError, "sorgu hatası"):
+            self.service.search({"Adı": "Ali"})
         self.assertEqual(list(self.root.glob("search_*.csv")), [])
         self.assertTrue(conn.closed)
 
     def test_fetch_failure_is_wrapped_and_partial_file_removed(self):
         self.db.search_rows = [person(f"200000000{i}", "Ali") for i in range(4)]
-        conn = FakeConnection(self.db)
-        cursor = FakeCursor(self.db)
-        cursor.fail_on_fetch = 1
-        conn.cursor = Mock(return_value=cursor)
-        self.db.connect = Mock(return_value=conn)
-        broken = Old101Service(connect=self.db.connect)
-        with self.assertRaisesRegex(Old101Error, "Sorgu hatası"):
-            broken.search({"Adı": "Ali"})
+        conn, cursor = self._broken_conn(fail_on_fetch=1)
+        with self.assertRaisesRegex(QueryError, "sorgu hatası"):
+            self.service.search({"Adı": "Ali"})
         self.assertEqual(list(self.root.glob("search_*.csv")), [])
         self.assertTrue(conn.closed)
         self.assertTrue(cursor.closed)
 
     def test_cursor_close_failure_does_not_mask_search_result(self):
         self.db.search_rows = [person("2000000000", "Ali")]
-        conn = FakeConnection(self.db)
-        cursor = FakeCursor(self.db)
-        cursor.close_error = RuntimeError("close boom")
-        conn.cursor = Mock(return_value=cursor)
-        self.db.connect = Mock(return_value=conn)
-        service = Old101Service(connect=self.db.connect)
-        path, count, _ = service.search({"Adı": "Ali"})
+        _conn, cursor = self._broken_conn(close_error=RuntimeError("close boom"))
+        path, count, _ = self.service.search({"Adı": "Ali"})
         self.assertEqual(count, 1)
         self.assertTrue(Path(path).exists())
         self.assertTrue(cursor.closed)
 
     def test_gsm_connect_failure_closes_main_connection(self):
         self.make_family_db()
-        conn = FakeConnection(self.db)
-        self.db.connect = Mock(side_effect=[conn, Old101Error("gsm down")])
-        broken = Old101Service(connect=self.db.connect)
-        with self.assertRaisesRegex(Old101Error, "gsm down"):
-            broken.family_tree(VALID_TC)
-        self.assertTrue(conn.closed)
-
-    def test_gsm_cursor_construction_failure_closes_main_cursor(self):
         main_conn = FakeConnection(self.db)
-        gsm_conn = FakeConnection(self.db)
-        main_cursor = Mock()
-        gsm_conn.cursor = Mock(side_effect=RuntimeError("gsm cursor"))
+        self._conn_by_section["OLD101"] = main_conn
+        self._conn_errors["GSMDATA"] = RuntimeError("gsm down")
+        with self.assertRaisesRegex(QueryError, "gsm down"):
+            self.service.family_tree(VALID_TC)
+        self.assertTrue(main_conn.closed)
+
+    def test_gsm_cursor_failure_is_wrapped_and_connections_close(self):
+        self.make_family_db()
+        main_conn = FakeConnection(self.db)
+        main_cursor = FakeCursor(self.db)
         main_conn.cursor = Mock(return_value=main_cursor)
-        self.db.connect = Mock(side_effect=[main_conn, gsm_conn])
-        broken = Old101Service(connect=self.db.connect)
-        with self.assertRaisesRegex(RuntimeError, "gsm cursor"):
-            broken.family_tree(VALID_TC)
-        main_cursor.close.assert_called_once_with()
+        gsm_conn = FakeConnection(self.db)
+        gsm_conn.cursor = Mock(side_effect=RuntimeError("gsm cursor"))
+        self._conn_by_section = {"OLD101": main_conn, "GSMDATA": gsm_conn}
+        with self.assertRaisesRegex(QueryError, "gsm cursor"):
+            self.service.family_tree(VALID_TC)
+        self.assertTrue(main_cursor.closed)
         self.assertTrue(main_conn.closed)
         self.assertTrue(gsm_conn.closed)
 
-    def test_both_cursors_close_on_family_query_error(self):
-        main_conn = FakeConnection(self.db)
-        gsm_conn = FakeConnection(self.db)
-        main_cursor = FakeCursor(self.db)
-        gsm_cursor = FakeCursor(self.db)
-        main_cursor.fail_on_call = 1
-        main_conn.cursor = Mock(return_value=main_cursor)
-        gsm_conn.cursor = Mock(return_value=gsm_cursor)
-        self.db.connect = Mock(side_effect=[main_conn, gsm_conn])
-        broken = Old101Service(connect=self.db.connect)
-        with self.assertRaisesRegex(Old101Error, "Sorgu hatası"):
-            broken.family_tree(VALID_TC)
-        self.assertTrue(main_cursor.closed)
-        self.assertTrue(gsm_cursor.closed)
+    def test_family_query_error_closes_connection(self):
+        self.make_family_db()
+        conn, cursor = self._broken_conn(fail_on_call=1)
+        with self.assertRaisesRegex(QueryError, "sorgu hatası"):
+            self.service.family_tree(VALID_TC)
+        self.assertTrue(cursor.closed)
+        self.assertTrue(conn.closed)
 
     def test_invalid_parent_tcs_are_not_queried(self):
         self.db.people = {
             VALID_TC: person(VALID_TC, "Ali"),
             "70000000001": person("70000000001", "Orphan"),
         }
-        cursor = FakeCursor(self.db)
-        self.assertEqual(self.service._children(cursor, "bad"), [])
-        self.assertEqual(self.service._siblings(cursor, self.db.people[VALID_TC]), [])
-        self.assertEqual(cursor.executed, [])
+        self.assertEqual(self.service._children("bad"), [])
+        self.assertEqual(self.service._siblings(self.db.people[VALID_TC]), [])
+        self.assertEqual(self.db.connections, [])
 
     def test_search_metadata_masks_formula_criteria(self):
         self.db.search_rows = [person("2000000000", "Ali")]
@@ -583,7 +530,6 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
         app = Old101App(service=self.service, io_runner=inline_io, dialogs=self.dialogs)
         with Client(page("/")):
             app.build()
-        self.addCleanup(app._release_csv_routes)
         return app
 
     async def test_layout_and_constants(self):
@@ -608,7 +554,7 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_valid_family_submits_trimmed_tc(self):
         app = self.make_app()
-        app.tc_entry.value = f" {VALID_TC} "
+        app.family_entry.value = f" {VALID_TC} "
         await app._on_family_click()
         self.service.family_tree.assert_called_once_with(VALID_TC)
         level, title, message = self.dialogs.messages[-1]
@@ -616,30 +562,6 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIn("2 kayıt yazıldı.", message)
         self.assertEqual(app.status_label.text, STATUS_READY)
         self.assertTrue(app.family_button.enabled)
-
-    async def test_family_result_offers_csv_link(self):
-        with (
-            patch("src.gui.app.add_static_file", return_value="/csv/tok/a.csv"),
-            patch("src.gui.app.remove_route"),
-        ):
-            app = self.make_app()
-            app._active_jobs = 1
-            await app._run_family(VALID_TC)
-        self.assertTrue(app.result_link.visible)
-        self.assertEqual(app.result_link.props["href"], "/csv/tok/a.csv")
-        self.assertIn("a.csv", app.result_link.text)
-        self.assertIn("2 kayıt yazıldı.", self.dialogs.messages[-1][2])
-
-    async def test_search_result_offers_csv_link(self):
-        with (
-            patch("src.gui.app.add_static_file", return_value="/csv/tok/o.csv"),
-            patch("src.gui.app.remove_route"),
-        ):
-            app = self.make_app()
-            app.search_entries["Adı"].value = "Ali"
-            await app._on_search_click()
-        self.assertTrue(app.result_link.visible)
-        self.assertEqual(app.result_link.props["href"], "/csv/tok/o.csv")
 
     async def test_search_submits_filled_criteria_without_confirmation(self):
         app = self.make_app()
@@ -757,7 +679,7 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_busy_family_click_warns_and_stays_idle(self):
         app = self.make_app()
-        app.tc_entry.value = VALID_TC
+        app.family_entry.value = VALID_TC
         app._set_busy()
         await app._on_family_click()
         self.assertEqual(
@@ -770,7 +692,7 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_busy_click_is_ignored(self):
         app = self.make_app()
         app._busy = True
-        app.tc_entry.value = VALID_TC
+        app.family_entry.value = VALID_TC
         app.search_entries["Adı"].value = "Ali"
         await app._on_family_click()
         await app._on_search_click()
@@ -801,6 +723,19 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(app.family_button.enabled)
         self.assertTrue(app.search_button.enabled)
         self.assertEqual(app.status_label.text, STATUS_READY)
+
+    async def test_worker_db_errors_report_friendly_labels(self):
+        service = Mock(
+            family_tree=Mock(side_effect=QueryError("sorgu hatası")),
+            search=Mock(side_effect=ConfigError("config yok")),
+        )
+        app = self.make_app(service=service)
+        app._set_busy()
+        await app._run_family(VALID_TC)
+        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Veritabanı hatası"))
+        app._set_busy()
+        await app._run_search({"Adı": "Ali"})
+        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Yapılandırma hatası"))
 
     async def test_destroy_suppresses_notifications(self):
         app = self.make_app()

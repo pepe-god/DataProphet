@@ -8,7 +8,7 @@ class TestGsmStore(unittest.TestCase):
         self.assertEqual(GSM_SINGLE, "SELECT GSM FROM `140gsm` WHERE TC = %s")
         self.assertEqual(GSM_BATCH, "SELECT TC, GSM FROM `140gsm` WHERE TC IN ({})")
 
-    def test_for_tc_uses_query_and_caches_result(self):
+    def test_for_tc_uses_query(self):
         calls = []
 
         def run(query, params):
@@ -18,7 +18,7 @@ class TestGsmStore(unittest.TestCase):
         store = GsmStore(run)
         self.assertEqual(store.for_tc("12345678901"), ["555", "556"])
         self.assertEqual(store.for_tc("12345678901"), ["555", "556"])
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0][1], ("12345678901",))
         self.assertEqual(calls[0][0], GSM_SINGLE)
 
@@ -43,18 +43,6 @@ class TestGsmStore(unittest.TestCase):
             raise AssertionError("sorgu çağrılmamalı")
 
         self.assertEqual(GsmStore(run).for_tcs([]), {})
-
-    def test_empty_gsm_result_is_cached(self):
-        calls = []
-
-        def run(query, params):
-            calls.append((query, params))
-            return []
-
-        store = GsmStore(run)
-        self.assertEqual(store.for_tc("12345678901"), [])
-        self.assertEqual(store.for_tc("12345678901"), [])
-        self.assertEqual(calls, [(GSM_SINGLE, ("12345678901",))])
 
 
 if __name__ == "__main__":

@@ -1,21 +1,18 @@
 import logging
 import os
 import re
-import secrets
 from collections.abc import Awaitable, Callable
 from typing import Literal, Protocol
-from urllib.parse import unquote
 from weakref import WeakSet
 
 from nicegui import app, run, ui
 from nicegui.elements.button import Button
 from nicegui.elements.input import Input
 from nicegui.elements.label import Label
-from nicegui.elements.link import Link
 
 from .database import DatabaseProvider
 from .models import SEARCH_FIELDS_MAP
-from .paths import ALLOW_REMOTE_ENV, INDEX_DIR, index_ttl_days
+from .paths import ALLOW_REMOTE_ENV, INDEX_DIR
 from .services.family import FamilyService
 from .services.search import SearchService
 from .utils import cleanup_index, is_valid_tc
@@ -39,9 +36,9 @@ def _saved_path(message: str) -> str | None:
 
 
 def _public_result(message: str) -> str:
-    """Kaydedildi mesajındaki mutlak yolu dosya adına indirger."""
+    """Kaydedildi mesajındaki mutlak yolu `index/<dosya>` olarak gösterir."""
     path = _saved_path(message)
-    return f"Kaydedildi: {_basename(path)}" if path is not None else message
+    return f"Kaydedildi: index/{_basename(path)}" if path is not None else message
 
 
 IoRunner = Callable[..., Awaitable]
@@ -97,6 +94,11 @@ class BaseApp:
     STATUS = STATUS_READY
     TITLE = ""
     PORT = 8080
+    # Alt sınıf başına değişen uyarı metinleri.
+    SEARCH_EMPTY_TITLE = "Eksik kriter"
+    SEARCH_EMPTY_MESSAGE = "En az bir arama kriteri girin."
+    FAMILY_INVALID_TITLE = "Hata"
+    FAMILY_INVALID_MESSAGE = "Geçersiz TC Numarası!"
 
     def __init__(self, *, io_runner: IoRunner | None = None, dialogs: Dialogs | None = None):
         self._io_runner = io_runner or run.io_bound
@@ -112,8 +114,6 @@ class BaseApp:
         self.family_button: Button | None = None
         self.status_label: Label | None = None
         self.limit_entry: Input | None = None
-        self.result_link: Link | None = None
-        self._csv_urls: dict[str, str] = {}
 
     @property
     def _buttons(self) -> tuple[Button | None, Button | None]:
@@ -169,34 +169,6 @@ class BaseApp:
             self._set_idle()
         return finished
 
-    def _hide_csv_link(self) -> None:
-        if self.result_link is not None:
-            self.result_link.set_visibility(False)
-        self._release_csv_routes()
-
-    def _release_csv_routes(self) -> None:
-        for url in self._csv_urls.values():
-            app.remove_route(unquote(url))
-        self._csv_urls.clear()
-
-    def _offer_csv(self, path: str) -> None:
-        """Başarılı işin CSV'sini tarayıcıda açılabilir bağlantı olarak sunar."""
-        if self._closed or self.result_link is None:
-            return
-        filename = _basename(path)
-        url = self._csv_urls.get(path)
-        if url is None:
-            url = app.add_static_file(
-                local_file=path,
-                url_path=f"/csv/{secrets.token_urlsafe(32)}/{filename}",
-                strict=False,
-                max_cache_age=0,
-            )
-            self._csv_urls[path] = url
-        self.result_link.set_text(f"CSV'yi aç: {filename}")
-        self.result_link.props["href"] = url
-        self.result_link.set_visibility(True)
-
     def _requested_limit(self) -> int | None:
         """Alan yoksa veya sınırsız seçildiyse None döner."""
         entry = self.limit_entry
@@ -220,9 +192,53 @@ class BaseApp:
             return DEFAULT_RESULT_LIMIT
         return limit if limit > 0 else None
 
+    def _collect_criteria(self) -> dict[str, str]:
+        raise NotImplementedError
+
+    async def _search_limit_and_confirm(self, criteria: dict[str, str]) -> tuple[bool, int | None]:
+        raise NotImplementedError
+
+    async def _run_search(self, criteria: dict[str, str], limit: int | None) -> None:
+        raise NotImplementedError
+
+    async def _run_family(self, tc: str) -> None:
+        raise NotImplementedError
+
+    async def _on_search_click(self) -> None:
+        if not self._begin_confirm():
+            return
+        try:
+            criteria = self._collect_criteria()
+            if not criteria:
+                self._notify("warn", self.SEARCH_EMPTY_TITLE, self.SEARCH_EMPTY_MESSAGE)
+                return
+            ok, limit = await self._search_limit_and_confirm(criteria)
+            if not ok:
+                return
+            if not self._begin_job():
+                return
+            self._set_status("Arama yapılıyor...")
+            self._active_jobs += 1
+        finally:
+            self._release_confirm()
+        await self._run_search(criteria, limit)
+
+    async def _on_family_click(self) -> None:
+        if self._confirming:
+            return
+        entry = self.family_entry
+        tc = entry.value.strip() if entry is not None else ""
+        if not is_valid_tc(tc):
+            self._notify("warn", self.FAMILY_INVALID_TITLE, self.FAMILY_INVALID_MESSAGE)
+            return
+        if not self._begin_job():
+            return
+        self._set_status("Soy ağacı hazırlanıyor...")
+        self._active_jobs += 1
+        await self._run_family(tc)
+
     def destroy(self) -> None:
         self._closed = True
-        self._release_csv_routes()
 
     def build(self) -> None:
         raise NotImplementedError
@@ -231,12 +247,13 @@ class BaseApp:
         raise NotImplementedError
 
     def run(self, *, host: str = "127.0.0.1", port: int | None = None, show: bool = True) -> None:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
         if host not in LOOPBACK_HOSTS and os.environ.get(ALLOW_REMOTE_ENV) != "1":
             raise RuntimeError(
                 f"Uzak erişim için {ALLOW_REMOTE_ENV}=1 gerekli; "
                 "uygulama kimlik doğrulaması içermez."
             )
-        removed = cleanup_index(INDEX_DIR, ttl_days=index_ttl_days())
+        removed = cleanup_index(INDEX_DIR)
         if removed:
             logging.info(f"index temizliği: {len(removed)} dosya silindi")
         clients: WeakSet[BaseApp] = WeakSet()
@@ -297,8 +314,6 @@ class DataProphetApp(BaseApp):
                     self._build_family_tab()
 
             self.status_label = ui.label(STATUS_READY).classes("text-caption text-grey-7")
-            self.result_link = ui.link("CSV'yi aç", target="#").classes("text-primary")
-            self.result_link.set_visibility(False)
 
     def _build_search_tab(self) -> None:
         with ui.grid(columns=2).classes("w-full gap-4"):
@@ -326,83 +341,49 @@ class DataProphetApp(BaseApp):
             )
         ui.label(FAMILY_HINT).classes("text-caption text-grey-7")
 
-    async def _on_search_click(self) -> None:
-        if not self._begin_confirm():
-            return
-        try:
-            conds: dict[str, str] = {}
-            for field, entry in self.search_entries.items():
-                value = entry.value.strip()
-                if value:
-                    conds[field] = value
-            if not conds:
-                self._notify("warn", "Eksik kriter", "En az bir arama kriteri girin.")
-                return
-            if any("%" in value for value in conds.values()) and not await self._dialogs.confirm(
-                "Geniş Tarama",
-                "Kriterlerden biri '%' içeriyor; bu tüm tabloyu tarar (108M satır).\n"
-                "Devam edilsin mi?",
-            ):
-                return
-            limit = self._requested_limit()
-            if limit is None and not await self._dialogs.confirm(
-                "Sınırsız Arama",
-                "Satır sınırı yok; 100M+ kayıt ve yüzlerce MB CSV üretilebilir.\nDevam edilsin mi?",
-            ):
-                return
-            if not self._begin_job():
-                return
-            self._set_status("Arama yapılıyor...")
-            self._active_jobs += 1
-        finally:
-            self._release_confirm()
-        await self._run_search(conds, limit)
+    def _collect_criteria(self) -> dict[str, str]:
+        return {
+            field: entry.value.strip()
+            for field, entry in self.search_entries.items()
+            if entry.value.strip()
+        }
 
-    async def _on_family_click(self) -> None:
-        if self._confirming:
-            return
-        entry = self.family_entry
-        tc = entry.value.strip() if entry is not None else ""
-        if not is_valid_tc(tc):
-            self._notify("warn", "Hata", "Geçersiz TC Numarası!")
-            return
-        if not self._begin_job():
-            return
-        self._set_status("Soy ağacı hazırlanıyor...")
-        self._active_jobs += 1
-        await self._run_family(tc)
+    async def _search_limit_and_confirm(self, criteria: dict[str, str]) -> tuple[bool, int | None]:
+        if any("%" in value for value in criteria.values()) and not await self._dialogs.confirm(
+            "Geniş Tarama",
+            "Kriterlerden biri '%' içeriyor; bu tüm tabloyu tarar (108M satır).\nDevam edilsin mi?",
+        ):
+            return False, None
+        limit = self._requested_limit()
+        if limit is None and not await self._dialogs.confirm(
+            "Sınırsız Arama",
+            "Satır sınırı yok; 100M+ kayıt ve yüzlerce MB CSV üretilebilir.\nDevam edilsin mi?",
+        ):
+            return False, None
+        return True, limit
 
-    async def _run_search(self, conds: dict[str, str], limit: int | None = DEFAULT_RESULT_LIMIT):
-        self._hide_csv_link()
+    async def _run_search(self, criteria: dict[str, str], limit: int | None = DEFAULT_RESULT_LIMIT):
         try:
             path, count, duration = await self._io_runner(
-                self.search_service.search, conds, limit=limit
+                self.search_service.search, criteria, limit=limit
             )
-            msg = f"{count} kayıt bulundu.\nSüre: {duration:.2f}s\nDosya: {_basename(path)}"
+            msg = f"{count} kayıt bulundu.\nSüre: {duration:.2f}s\nDosya: index/{_basename(path)}"
             if count >= 500_000:
                 msg += "\n\nDikkat: büyük sonuç kümesi, görüntüleme yavaş olabilir."
             self._notify("info", "Tamamlandı", msg)
         except Exception as exc:
             logging.exception("Arama hatası")
             self._notify("error", "Hata", f"Arama hatası: {exc.__class__.__name__}")
-        else:
-            self._offer_csv(path)
         finally:
             self._finish_job()
 
     async def _run_family(self, tc: str) -> None:
-        self._hide_csv_link()
-        path = None
         try:
             result = await self._io_runner(self.family_service_factory().generate_tree, tc)
             self._notify("info", "Sonuç", _public_result(result))
-            path = _saved_path(result)
         except Exception as exc:
             logging.exception("Soy ağacı hatası")
             self._notify("error", "Hata", f"Soy ağacı hatası: {exc.__class__.__name__}")
-        else:
-            if path is not None:
-                self._offer_csv(path)
         finally:
             self._finish_job()
 

@@ -3,13 +3,13 @@ from dataclasses import fields
 
 from src.models import (
     DB_FIELDS_LIST,
-    FAMILY_COLUMNS,
     FAMILY_CSV_HEADER,
+    FAMILY_FIELDS,
     Person,
 )
 from tests import _runtime
 
-_COLUMN_FIELDS = list(FAMILY_COLUMNS)
+_COLUMN_FIELDS = list(FAMILY_FIELDS)
 _AD_INDEX = _COLUMN_FIELDS.index("AD") + 1
 _GSM_INDEX = _COLUMN_FIELDS.index("GSM") + 1
 _SOYAD_INDEX = _COLUMN_FIELDS.index("SOYAD") + 1
@@ -78,7 +78,7 @@ class TestPersonToCsvRow(unittest.TestCase):
 
     def test_all_empty_person_yields_empty_cells(self):
         row = Person().to_csv_row()
-        self.assertEqual(row[1:], [""] * len(FAMILY_COLUMNS))
+        self.assertEqual(row[1:], [""] * len(FAMILY_FIELDS))
 
     def test_gsm_values_are_merged(self):
         person = Person(GSM="5551112233", GSM_LIST=["5551112233", "5554445566"])
@@ -112,15 +112,15 @@ class TestColumnConsistency(unittest.TestCase):
         row = Person(AD="ALİ").to_csv_row("K")
         self.assertEqual(row[0], "K")
         self.assertEqual(row[_AD_INDEX], "ALİ")
-        self.assertEqual(FAMILY_CSV_HEADER[1:], list(FAMILY_COLUMNS.values()))
+        self.assertEqual(FAMILY_CSV_HEADER[1:], list(FAMILY_FIELDS))
 
     def test_family_keys_are_person_fields(self):
         person_fields = {field.name for field in fields(Person)}
-        self.assertTrue(set(FAMILY_COLUMNS) <= person_fields)
+        self.assertTrue(set(FAMILY_FIELDS) <= person_fields)
 
     def test_family_columns_exist_in_db_or_are_computed(self):
         allowed = set(DB_FIELDS_LIST) | {"GUNCELADRES"}
-        self.assertTrue(set(FAMILY_COLUMNS.values()) <= allowed)
+        self.assertTrue(set(FAMILY_FIELDS) <= allowed)
         self.assertNotIn("GUNCELADRES", DB_FIELDS_LIST)
 
     def test_db_fields_are_unique(self):

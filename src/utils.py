@@ -2,7 +2,6 @@ import contextlib
 import csv
 import os
 import re
-import time
 from collections.abc import Callable, Container, Iterable, Iterator, Sequence
 from pathlib import Path
 
@@ -44,12 +43,6 @@ def csv_cell(val: object) -> str:
     """CSV hücresini temizler ve formül enjeksiyonunu etkisizleştirir."""
     text = clean_value(val)
     return f"'{text}" if text.startswith(_FORMULA_PREFIXES) else text
-
-
-def restrict_file(path: str | Path) -> None:
-    """PII içeren çıktı dosyasını yalnız sahibine okutur."""
-    with contextlib.suppress(OSError):
-        os.chmod(path, 0o600)
 
 
 def _open_owner_only(path: str | Path, flags: int) -> int:
@@ -165,12 +158,10 @@ def write_csv(
         if values:
             write_metadata(path, values)
     except BaseException:
-        restrict_file(path)
         for stray in (path, Path(f"{path}.meta.txt")):
             with contextlib.suppress(OSError):
                 stray.unlink()
         raise
-    restrict_file(path)
     return str(path)
 
 
@@ -181,42 +172,23 @@ def _unlink(path: Path) -> Path | None:
     return None
 
 
-def cleanup_index(
-    index_dir: Path, *, now: float | None = None, ttl_days: float | None = None
-) -> list[Path]:
-    """Yetim meta dosyalarını ve TTL'yi aşan çıktıları siler; silinenleri döner.
+def cleanup_index(index_dir: Path) -> list[Path]:
+    """Eşleşen CSV'si olmayan `.meta.txt` dosyalarını siler; silinenleri döner.
 
-    Eşleşen CSV'si olmayan `.meta.txt` dosyaları her çağrıda temizlenir. CSV'ler
-    yalnızca `ttl_days` verilirse ve dosya değişiklik zamanı bu süreyi aşarsa silinir.
-    Uygulama açılışında çağrılır; çalışan işlerin çıktısına dokunmaz.
+    Uygulama açılışında çağrılır; CSV'lere ve çalışan işlerin çıktısına dokunmaz.
     """
     index_dir = Path(index_dir)
     if not index_dir.is_dir():
         return []
-    current = time.time() if now is None else now
     removed: list[Path] = []
     for path in index_dir.iterdir():
-        if not path.is_file():
+        if not path.is_file() or not path.name.endswith(META_SUFFIX):
             continue
-        if path.name.endswith(META_SUFFIX):
-            csv_name = path.name[: -len(META_SUFFIX)]
-            # `.meta.txt` gibi boş bir CSV adı with_name()'de ValueError verir.
-            csv_path = path.with_name(csv_name) if csv_name else None
-            if csv_path is None or not csv_path.exists():
-                deleted = _unlink(path)
-                if deleted is not None:
-                    removed.append(deleted)
-            continue
-        if ttl_days is None:
-            continue
-        try:
-            age = current - path.stat().st_mtime
-        except OSError:
-            continue
-        if age > ttl_days * 86400:
-            sidecar = Path(f"{path}{META_SUFFIX}")
-            for candidate in (path, sidecar):
-                deleted = _unlink(candidate)
-                if deleted is not None:
-                    removed.append(deleted)
+        csv_name = path.name[: -len(META_SUFFIX)]
+        # `.meta.txt` gibi boş bir CSV adı with_name()'de ValueError verir.
+        csv_path = path.with_name(csv_name) if csv_name else None
+        if csv_path is None or not csv_path.exists():
+            deleted = _unlink(path)
+            if deleted is not None:
+                removed.append(deleted)
     return removed
