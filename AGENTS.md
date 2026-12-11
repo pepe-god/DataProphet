@@ -68,7 +68,7 @@ uv run python -m coverage report --fail-under=90
 - `src/old101/service.py`, `ui.py` — 101 servisi/UI.
 - `tests/` — 10 test modülü; `tests/__init__.py` canlı-test kapısı.
 - `dev/scripts/mariadb-local.sh` (dev-only).
-- `pyproject.toml` — bağımlılıklar, console scripts, coverage/ty; `src/config.ini.example`; `.github/workflows/ci.yml`; `README.md` (son kullanıcı için kısa); `todo.md` (özet, #77).
+- `pyproject.toml` — bağımlılıklar, console scripts, coverage/ty; `src/config.ini.example`; `.github/workflows/ci.yml`; `README.md` (son kullanıcı için kısa).
 
 ## Runtime/Tooling Preferences
 
@@ -85,4 +85,4 @@ uv run python -m coverage report --fail-under=90
 - Testler tarayıcı/Playwright/Docker yok; GUI testleri `nicegui.ui.Client(page("/"))` + fake dialog/`inline_io`; servisler fake cursor/connection; old101 fake DB.
 - Coverage: branch, `source = src`, omit yalnız `src/main.py` ve `src/__main__.py`; `fail_under = 90` tek kapı. Mevcut yerel: %99 (1101 stmt, 286 branch).
 - Canlı testler: `DP_TEST_TC` ve ulaşılabilir `FULLDATA` gerekir; `_live_ready()` import zamanında hesaplanır. Sadece `TestSearchLive` (2 test) canlıdır. Bogus TC atlamaz, `count == 1` beklentisini bozar.
-- Uyarılar: (1) `src/config.ini` gitignored; uygulamayı çalıştırmak için temiz checkout'ta `cp src/config.ini.example src/config.ini` gerekir, testler dosyanın varlığını zorunlu kılmaz. (2) `tests/test_search.py` import sırasında DB'ye bakar; DB yoksa skip öncesi traceback loglayabilir. (3) GUI testleri NiceGUI özel API'lerine yakın; old101 testleri alt süreçler çalıştırır. (4) `todo.md` özetidir; eski geçiş kaydı yok.
+- Uyarılar: (1) `src/config.ini` gitignored; uygulamayı çalıştırmak için temiz checkout'ta `cp src/config.ini.example src/config.ini` gerekir, testler dosyanın varlığını zorunlu kılmaz. (2) `tests/test_search.py` import sırasında DB'ye bakar; DB yoksa skip öncesi traceback loglayabilir. (3) GUI testleri NiceGUI özel API'lerine yakın; old101 testleri alt süreçler çalıştırır.
