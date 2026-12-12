@@ -23,6 +23,9 @@ SEARCH_HINT = "İpucu: Kriter veya satır sınırı alanında Enter ile aramayı
 FAMILY_HINT = "İpucu: TC alanında Enter ile soy ağacını çıkarın."
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+_LIMIT_STRIP_TRANS = str.maketrans("", "", " \u00a0\u202f")
+_LIMIT_RE = re.compile(r"[+-]?(?:\d{1,3}(?:\.\d{3})+|\d+)")
+_DEFAULT_LIMIT_LABEL = f"{DEFAULT_RESULT_LIMIT:,}".replace(",", ".")
 
 
 def _basename(path: str) -> str:
@@ -175,19 +178,15 @@ class BaseApp:
         raw = entry.value.strip() if entry is not None else ""
         if not raw or raw.lower() in {"sınırsız", "unlimited"}:
             return None
-        normalized = raw.translate(str.maketrans("", "", " \u00a0\u202f"))
-        if not re.fullmatch(r"[+-]?(?:\d{1,3}(?:\.\d{3})+|\d+)", normalized):
-            normalized = raw
-        else:
-            normalized = normalized.replace(".", "")
+        normalized = raw.translate(_LIMIT_STRIP_TRANS)
+        normalized = raw if not _LIMIT_RE.fullmatch(normalized) else normalized.replace(".", "")
         try:
             limit = int(normalized)
         except ValueError:
-            fallback = f"{DEFAULT_RESULT_LIMIT:,}".replace(",", ".")
             self._notify(
                 "warn",
                 "Geçersiz satır sınırı",
-                f"Satır sınırı sayı değil; {fallback} kayıt uygulanacak.",
+                f"Satır sınırı sayı değil; {_DEFAULT_LIMIT_LABEL} kayıt uygulanacak.",
             )
             return DEFAULT_RESULT_LIMIT
         return limit if limit > 0 else None
@@ -343,9 +342,9 @@ class DataProphetApp(BaseApp):
 
     def _collect_criteria(self) -> dict[str, str]:
         return {
-            field: entry.value.strip()
+            field: value
             for field, entry in self.search_entries.items()
-            if entry.value.strip()
+            if (value := entry.value.strip())
         }
 
     async def _search_limit_and_confirm(self, criteria: dict[str, str]) -> tuple[bool, int | None]:

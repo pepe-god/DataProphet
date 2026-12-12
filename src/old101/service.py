@@ -1,6 +1,7 @@
 import time
 from collections.abc import Iterator
 from datetime import datetime
+from itertools import chain
 from pathlib import Path
 
 from ..database import DatabaseProvider
@@ -60,6 +61,8 @@ CSV_HEADER_SEARCH = [
 CSV_HEADER_TREE = ["Kategori", *CSV_HEADER_SEARCH, "GSM"]
 # Akıtmalı aramada her `fetchmany` çağrısının satır sayısı.
 FETCH_BATCH = 5000
+_SELECT = f"SELECT {', '.join(FIELDS)} FROM `101m`"
+_SEARCH_FIELD_VALUES = frozenset(SEARCH_FIELDS.values())
 
 
 class Old101Service(BaseService):
@@ -72,7 +75,7 @@ class Old101Service(BaseService):
     def _person(self, tc: str) -> dict | None:
         rows = self.execute_query(
             self._main_section,
-            f"SELECT {', '.join(FIELDS)} FROM `101m` WHERE TC = %s",
+            f"{_SELECT} WHERE TC = %s",
             (tc,),
         )
         return rows[0] if rows else None
@@ -91,7 +94,7 @@ class Old101Service(BaseService):
             return []
         return self.execute_query(
             self._main_section,
-            f"SELECT {', '.join(FIELDS)} FROM `101m` WHERE {WHERE_PARENTS}",
+            f"{_SELECT} WHERE {WHERE_PARENTS}",
             (tc, tc),
         )
 
@@ -105,7 +108,7 @@ class Old101Service(BaseService):
             return []
         return self.execute_query(
             self._main_section,
-            f"SELECT {', '.join(FIELDS)} FROM `101m` WHERE {criteria}",
+            f"{_SELECT} WHERE {criteria}",
             tuple(params),
         )
 
@@ -220,7 +223,7 @@ class Old101Service(BaseService):
                 raise ValueError("Geçersiz TC kimlik numarası.")
 
         clauses, params = build_conditions(conds)
-        query = f"SELECT {', '.join(FIELDS)} FROM `101m` WHERE {' AND '.join(clauses)}"
+        query = f"{_SELECT} WHERE {' AND '.join(clauses)}"
         # Sınırı sunucuda uygula: akıtmalı cursor'da istemci erken durursa
         # mysql-connector okunmamış sonuç nedeniyle close() sırasında hata verir.
         if limit is not None:
@@ -240,7 +243,7 @@ class Old101Service(BaseService):
         def rows():
             nonlocal count
             pending = [first_batch] if first_batch is not None else []
-            for batch in (*pending, *batches):
+            for batch in chain(pending, batches):
                 for row in batch:
                     count += 1
                     yield [csv_cell(row.get(field, "")) for field in FIELDS]
@@ -250,7 +253,7 @@ class Old101Service(BaseService):
             duration = time.monotonic() - start
             return {
                 "tarih": datetime.now().isoformat(timespec="seconds"),
-                "kriter": format_criteria(conds, allowed=set(SEARCH_FIELDS.values())),
+                "kriter": format_criteria(conds, allowed=_SEARCH_FIELD_VALUES),
                 "satir": str(count),
                 "sure": f"{duration:.2f}s",
             }

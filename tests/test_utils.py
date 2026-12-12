@@ -255,6 +255,7 @@ class TestSharedHelpers(unittest.TestCase):
 
     def test_in_clause_placeholders_and_params(self):
         self.assertEqual(in_clause(["1", "2"]), ("%s,%s", ("1", "2")))
+        self.assertEqual(in_clause([]), ("", ()))
 
     def test_batched_keeps_order_and_handles_edges(self):
         self.assertEqual(list(batched([1, 2, 3, 4, 5], 2)), [[1, 2], [3, 4], [5]])
@@ -374,6 +375,12 @@ class TestCleanupIndex(unittest.TestCase):
         old = self.touch("eski.csv", 100 * 86400)
         self.assertEqual(cleanup_index(self.dir), [])
         self.assertTrue(old.exists())
+
+    def test_meta_kept_when_csv_name_is_directory(self):
+        (self.dir / "dosya.csv").mkdir()
+        meta = self.touch("dosya.csv.meta.txt", 10)
+        self.assertEqual(cleanup_index(self.dir), [])
+        self.assertTrue(meta.exists())
 
     def test_directories_are_skipped(self):
         (self.dir / "klasor").mkdir()

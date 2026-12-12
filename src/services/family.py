@@ -63,7 +63,11 @@ class FamilyService(BaseService):
         return self._materialize(res)
 
     def _materialize(self, rows: list[dict]) -> list[Person]:
-        uncached_tcs = [str(r["TC"]) for r in rows if str(r["TC"]) not in self._person_cache]
+        uncached_tcs = []
+        for r in rows:
+            tc = str(r["TC"])
+            if tc not in self._person_cache:
+                uncached_tcs.append(tc)
         addr_map, gsm_map = self._batch_fetch_details(uncached_tcs)
         return [self._resolve_person(r, addr_map, gsm_map) for r in rows]
 
@@ -182,8 +186,9 @@ class FamilyService(BaseService):
         if not parent_tcs:
             return {}
         grouped: dict[str, list[Person]] = {}
-        parent_set = set(parent_tcs)
-        for chunk in batched(list(dict.fromkeys(parent_tcs)), IN_CHUNK_SIZE):
+        unique_tcs = list(dict.fromkeys(parent_tcs))
+        parent_set = set(unique_tcs)
+        for chunk in batched(unique_tcs, IN_CHUNK_SIZE):
             placeholders, params = in_clause(chunk)
             res = self.execute_query(
                 "FULLDATA",
@@ -208,10 +213,11 @@ class FamilyService(BaseService):
                 f"SELECT TC, GUNCELADRES FROM adresv2 WHERE TC IN ({placeholders})",
                 params,
             )
-            addr_map.update({str(r["TC"]): r["GUNCELADRES"] for r in addr_res})
+            for r in addr_res:
+                addr_map[str(r["TC"])] = r["GUNCELADRES"]
         try:
             for chunk in batched(unique_tcs, IN_CHUNK_SIZE):
-                gsm_map.update(self._gsm_store.for_tcs(list(chunk)))
+                gsm_map.update(self._gsm_store.for_tcs(chunk))
         except QueryError:
             logging.warning("GSMDATA sorgusu başarısız; GSM numaraları atlandı")
         return addr_map, gsm_map

@@ -1,6 +1,6 @@
 """`140gsm` tablosuna tek noktadan erişim."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 GSM_SINGLE = "SELECT GSM FROM `140gsm` WHERE TC = %s"
 GSM_BATCH = "SELECT TC, GSM FROM `140gsm` WHERE TC IN ({})"
@@ -21,7 +21,7 @@ class GsmStore:
     def for_tc(self, tc: str) -> list[str]:
         return _numbers(self._run_query(GSM_SINGLE, (tc,)))
 
-    def for_tcs(self, tcs: list[str]) -> dict[str, list[str]]:
+    def for_tcs(self, tcs: Sequence[str]) -> dict[str, list[str]]:
         if not tcs:
             return {}
         placeholders = ",".join(["%s"] * len(tcs))

@@ -15,7 +15,7 @@ META_SUFFIX = ".meta.txt"
 
 def is_valid_tc(tc: str | None) -> bool:
     """TC numarasının geçerli bir formatta olup olmadığını kontrol eder."""
-    return bool(tc and tc.isdigit() and len(tc) == 11 and tc != "00000000000")
+    return bool(tc and len(tc) == 11 and tc.isdigit() and tc != "00000000000")
 
 
 def clean_address(address: str | None) -> str:
@@ -28,7 +28,8 @@ def clean_address(address: str | None) -> str:
 def clean_value(val: object) -> str:
     """Boş, 'None' veya yalnızca 'YOK' kelimelerinden oluşan değeri boşa çevirir."""
     s_val = str(val).strip()
-    if not s_val or s_val == "None" or all(word == "YOK" for word in s_val.split()):
+    # "YOK" içermeyen değerde all(...split()) boşuna liste üretir; önce alt dize bak.
+    if not s_val or s_val == "None" or ("YOK" in s_val and all(w == "YOK" for w in s_val.split())):
         return ""
     return s_val
 
@@ -102,7 +103,7 @@ def coerce_ints(values: dict, section: str, error: type[Exception]) -> dict:
 
 def in_clause(values: Sequence[object]) -> tuple[str, tuple]:
     """`IN (%s, %s, …)` için yer tutucu ve parametreleri üretir."""
-    return ",".join(["%s"] * len(values)), tuple(values)
+    return ("%s," * len(values))[:-1], tuple(values)
 
 
 def batched[T](values: Sequence[T], size: int) -> Iterator[Sequence[T]]:
@@ -180,15 +181,18 @@ def cleanup_index(index_dir: Path) -> list[Path]:
     index_dir = Path(index_dir)
     if not index_dir.is_dir():
         return []
+    # Tek scandir geçişi: is_file() dizin girişinden gelir, dosya başına ayrıca stat gerekmez.
+    # shortcut: isim kümesi tarama anlık görüntüsüdür; açılışta eşzamanlı yazan yok.
+    with os.scandir(index_dir) as it:
+        entries = list(it)
+    names = {entry.name for entry in entries}
     removed: list[Path] = []
-    for path in index_dir.iterdir():
-        if not path.is_file() or not path.name.endswith(META_SUFFIX):
+    for entry in entries:
+        if not entry.is_file() or not entry.name.endswith(META_SUFFIX):
             continue
-        csv_name = path.name[: -len(META_SUFFIX)]
-        # `.meta.txt` gibi boş bir CSV adı with_name()'de ValueError verir.
-        csv_path = path.with_name(csv_name) if csv_name else None
-        if csv_path is None or not csv_path.exists():
-            deleted = _unlink(path)
+        # `.meta.txt` gibi boş bir CSV adı names kümesinde yoktur.
+        if entry.name[: -len(META_SUFFIX)] not in names:
+            deleted = _unlink(Path(entry.path))
             if deleted is not None:
                 removed.append(deleted)
     return removed
