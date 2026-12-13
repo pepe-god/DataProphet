@@ -73,10 +73,10 @@ ayrıca gerekir); çıktı `.app` değil, terminalden çalıştırılan bir ikil
 config'de `[data101m]` tanımlıysa derlenmiş sürümde de bulunur.
 
 GitHub Actions ile üç platformu birlikte üretmek için `.github/workflows/build.yml`
-manuel (`workflow_dispatch`) veya `v*` etiketiyle çalıştırılabilir; çıktılar iş akışı
-artifact'ları olarak indirilir. Linux/macOS artifact'ı `.tar.zst`, Windows artifact'ı
-`.7z` olarak paketlenir; GitHub artifact indirmesi dışta yine ZIP olduğu için iki aşamalı
-açılır. Doğrudan tek arşiv indirmesi için bu dosyaların GitHub Release'e eklenmesi gerekir.
+manuel (`workflow_dispatch`) veya `v*` etiketiyle çalıştırılabilir. `v*` etiketinde
+Linux/macOS `.tar.zst`, Windows `.7z` dosyaları doğrudan GitHub Release'e eklenir.
+Manuel çalıştırmada paketler iş akışı artifact'ı olarak kalır; GitHub artifact indirmesi
+dışta yine ZIP olduğu için iki aşamalı açılır.
 
 ## Arama
 
