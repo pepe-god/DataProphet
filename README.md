@@ -51,7 +51,8 @@ uv sync
 uv run python dev/build_exe.py
 ```
 
-Derleme artımlıdır; tam temiz derleme için `uv run python dev/build_exe.py --clean`.
+Derleme artımlıdır; kaynaklar değişmediyse anında döner. Tam temiz derleme için
+`uv run python dev/build_exe.py --clean`.
 Kullanılmayan ağır paketler (uvloop, aiohttp, test/grafik paketleri, MySQL'in async/Django
 ekleri) dışlanır ve Linux'ta sembol tablosu temizlenir; bu, çıktıyı küçültür ve derleme
 süresini kısaltır.
