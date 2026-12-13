@@ -249,6 +249,10 @@ class TestAvailabilityUi(GuiTestCase):
             app._availability_notes(), ["109m bölümü tanımlı değil", "GSM verisi yok (opsiyonel)"]
         )
 
+    async def test_only101_with_gsm_has_no_optional_warning(self):
+        app = self.make_app(data109m=False, old101=True, gsm=True, address=False)
+        self.assertEqual(app._availability_notes(), ["109m bölümü tanımlı değil"])
+
     async def test_full_availability_has_no_status_warning(self):
         app = self.make_app(old101=True)
         self.assertFalse(any("Veri durumu:" in text for text in self._labels(app)))

@@ -44,6 +44,31 @@ class TestBuildFingerprint(unittest.TestCase):
         self.assertIn("mysql.connector.locales", command)
         self.assertIn(str(module.ROOT / "dev" / "entry_data.py"), command)
 
+    def test_main_builds_when_clean_is_requested(self):
+        module = _load_build_script()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dist = root / "dist"
+            build = root / "build"
+            target = dist / "DataProphet"
+            target.mkdir(parents=True)
+            build.mkdir()
+            stamp = build / ".fingerprint"
+            stamp.write_text("same", encoding="utf-8")
+            (target / "config.ini").write_text("", encoding="utf-8")
+            with (
+                mock.patch.object(module, "ROOT", root),
+                mock.patch.object(module, "DIST", dist),
+                mock.patch.object(module, "BUILD", build),
+                mock.patch.object(module, "STAMP", stamp),
+                mock.patch.object(module, "_fingerprint", return_value="same"),
+                mock.patch.object(module, "_build_command", return_value=["true"]),
+                mock.patch.object(module.subprocess, "run") as run,
+                mock.patch.object(module.sys, "argv", ["build_exe.py", "--clean"]),
+            ):
+                module.main()
+        run.assert_called_once()
+
     def test_main_skips_matching_fingerprint(self):
         module = _load_build_script()
         with tempfile.TemporaryDirectory() as tmp:
