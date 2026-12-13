@@ -39,11 +39,18 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
-          version-file: .python-version
+          python-version: "3.15.2"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
       - name: Bağımlılıkları kur
         run: uv sync --frozen
+      - name: PyInstaller önbelleği
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build
+            dist/DataProphet
+          key: pyinstaller-${{ runner.os }}-${{ hashFiles('src/**/*.py', 'dev/build_exe.py', 'dev/entry_data.py', 'pyproject.toml', 'uv.lock', 'config.ini.example', '.python-version', '.github/workflows/build.yml') }}
       - name: Derle
         run: uv run python dev/build_exe.py
       - name: Paketle
