@@ -27,7 +27,10 @@ def mask_tc(tc: object) -> str:
 
 def csv_cell(val: object) -> str:
     """Boş/'None'/'YOK' değerleri temizler ve formül enjeksiyonunu etkisizleştirir."""
-    text = str(val).strip()
+    if val is None:
+        return ""
+    # DB'den gelen hücreler çoğunlukla str; str() çağrısını sıcak yolda atla.
+    text = val.strip() if isinstance(val, str) else str(val).strip()
     if not text or text == "None":
         return ""
     if text == "YOK" or ("YOK" in text and all(w == "YOK" for w in text.split())):
