@@ -32,9 +32,15 @@ Tarayıcı açılmazsa `http://localhost:8080` adresine git. Port `config.ini` i
 ## 101 (opsiyonel)
 
 101 aramaları ve soy ağacı ana uygulamanın "101 Veri" sekmesindedir. Sekme, `config.ini`
-içinde `[data101m]` bölümü varsa görünür; bölüm yoksa gizlenir. 101m veritabanı yoksa bu
-bölümü kaldırın; uygulama `109m` ile çalışmaya devam eder. 101m veritabanı varsa bağlantı
-bilgileri `[data101m]` altında verilir.
+içinde `[data101m]` bölümü doluysa görünür; bölüm yoksa veya `database` değeri boşsa
+gizlenir. 101m veritabanı yoksa bu bölümü kaldırmak zorunda değilsiniz; boş bırakmak da
+yeterlidir. `[data109m]` yoksa ana sekmeler gizlenir ve yalnız 101m ile çalışılır; her iki
+bölüm de yoksa uygulama açılır ve config uyarısı gösterir. Üstteki "Veri durumu" satırı
+hangi kaynakların kullanılabilir olduğunu söyler.
+
+`GSMDATA` ve `ADRESSDATA` opsiyoneldir; eksikse soy ağacı bu alanları boş bırakarak çalışır.
+
+Sağ alttaki yuvarlak düğme açık/koyu temayı değiştirir.
 
 ## Derlenmiş sürüm (Python gerekmez)
 
@@ -44,6 +50,11 @@ Son kullanıcıya Python kurmadan vermek için:
 uv sync
 uv run python dev/build_exe.py
 ```
+
+Derleme artımlıdır; tam temiz derleme için `uv run python dev/build_exe.py --clean`.
+Kullanılmayan ağır paketler (uvloop, aiohttp, test/grafik paketleri, MySQL'in async/Django
+ekleri) dışlanır ve Linux'ta sembol tablosu temizlenir; bu, çıktıyı küçültür ve derleme
+süresini kısaltır.
 
 Çıktı `dist/DataProphet/` klasörüdür: `DataProphet` çalıştırılabilir dosyası (Windows'ta
 `DataProphet.exe`), yanında `config.ini` şablonu ve ilk çalıştırmada oluşan `index/`.
