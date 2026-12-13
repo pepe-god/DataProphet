@@ -1,0 +1,38 @@
+import importlib.util
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+BUILD_SCRIPT = Path(__file__).resolve().parent.parent / "dev" / "build_exe.py"
+
+
+def _load_build_script():
+    spec = importlib.util.spec_from_file_location("dp_build_exe", BUILD_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TestBuildFingerprint(unittest.TestCase):
+    def test_fingerprint_changes_with_source_content(self):
+        module = _load_build_script()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "dev").mkdir()
+            for name in ("pyproject.toml", "uv.lock", "config.ini.example"):
+                (root / name).write_text("", encoding="utf-8")
+            (root / "dev" / "build_exe.py").write_text("", encoding="utf-8")
+            (root / "dev" / "entry_data.py").write_text("", encoding="utf-8")
+            source = root / "src" / "mod.py"
+            source.write_text("VALUE = 1\n", encoding="utf-8")
+            with mock.patch.object(module, "ROOT", root):
+                first = module._fingerprint()
+                source.write_text("VALUE = 2\n", encoding="utf-8")
+                second = module._fingerprint()
+        self.assertNotEqual(first, second)
+
+
+if __name__ == "__main__":
+    unittest.main()
