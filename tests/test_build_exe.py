@@ -69,6 +69,12 @@ class TestBuildFingerprint(unittest.TestCase):
                 module.main()
         run.assert_called_once()
 
+    def test_build_command_without_clean_omits_clean_flag(self):
+        module = _load_build_script()
+        command = module._build_command(Path("/tmp/nicegui"), clean=False)
+        self.assertNotIn("--clean", command)
+        self.assertIn("--onedir", command)
+
     def test_main_skips_matching_fingerprint(self):
         module = _load_build_script()
         with tempfile.TemporaryDirectory() as tmp:
