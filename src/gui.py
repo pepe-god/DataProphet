@@ -383,7 +383,7 @@ class DataProphetApp(BaseApp):
             self.status_label = ui.label(STATUS_READY).classes("text-caption")
             self._build_dark_mode()
 
-    def _build_availability_notice(self) -> None:
+    def _availability_notes(self) -> list[str]:
         notes = []
         if not self.data109m_enabled:
             notes.append("109m bölümü tanımlı değil")
@@ -400,10 +400,15 @@ class DataProphetApp(BaseApp):
         elif self.old101_enabled and not self.gsm_enabled:
             notes.append("GSM verisi yok (opsiyonel)")
         if not notes:
-            return
+            return []
         if not self.data109m_enabled and not self.old101_enabled:
             notes.append("config.ini içinde veri bölümü yok")
-        ui.label("Veri durumu: " + " • ".join(notes)).classes("text-caption text-orange-8")
+        return notes
+
+    def _build_availability_notice(self) -> None:
+        notes = self._availability_notes()
+        if notes:
+            ui.label("Veri durumu: " + " • ".join(notes)).classes("text-caption text-orange-8")
 
     def _build_dark_mode(self) -> None:
         self.dark_mode = ui.dark_mode(value=False)
