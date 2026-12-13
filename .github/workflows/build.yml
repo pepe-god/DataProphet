@@ -1,0 +1,43 @@
+name: Build
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            artifact: DataProphet-linux-x64
+          - os: windows-latest
+            artifact: DataProphet-windows-x64
+          - os: macos-latest
+            artifact: DataProphet-macos
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          python-version-file: .python-version
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+      - name: Bağımlılıkları kur
+        run: uv sync --frozen
+      - name: Derle
+        run: uv run python dev/build_exe.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/DataProphet
+          if-no-files-found: error

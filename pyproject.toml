@@ -26,6 +26,7 @@ exclude = ["dev/"]
 [dependency-groups]
 dev = [
     "coverage>=7.18.0",
+    "pyinstaller>=6.22.3",
     "ruff>=0.17.6",
     "ty>=1.2.0",
 ]
