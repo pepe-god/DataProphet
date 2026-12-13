@@ -153,6 +153,12 @@ class TestGetUiPort(_ProviderTestCase):
         os.environ["DATAPROPHET_CONFIG"] = str(self.tmpdir / "yok.ini")
         self.assertEqual(get_ui_port("web_port", 8080), 8080)
 
+    def test_accepts_boundary_ports(self):
+        for value in ("1", "65535"):
+            with self.subTest(value=value):
+                self.write_config(body=f"[UI]\nweb_port = {value}\n")
+                self.assertEqual(get_ui_port("web_port", 8080), int(value))
+
     def test_invalid_value_raises_config_error(self):
         self.write_config(body="[UI]\nweb_port = seksen\n")
         with self.assertRaisesRegex(ConfigError, "geçersiz"):
