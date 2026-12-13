@@ -352,6 +352,7 @@ class TestOld101Merge(GuiTestCase):
         client = app._new_client_app()
         self.assertIs(client.old101_service, app.old101_service)
         self.assertTrue(client.old101_enabled)
+        self.assertEqual(client.availability, app.availability)
 
     async def test_destroy_closes_embedded_panel(self):
         app = self.make_app(old101=True)
