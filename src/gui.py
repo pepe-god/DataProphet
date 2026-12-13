@@ -11,8 +11,8 @@ from nicegui.elements.input import Input
 from nicegui.elements.label import Label
 
 from .database import DatabaseProvider
-from .models import SEARCH_FIELDS_MAP
-from .paths import ALLOW_REMOTE_ENV, INDEX_DIR
+from .models import SEARCH_FIELDS_MAP, UNINDEXED_SEARCH_FIELDS
+from .paths import ALLOW_REMOTE_ENV, INDEX_DIR, ensure_index_dir
 from .services.family import FamilyService
 from .services.search import SearchService
 from .utils import cleanup_index, is_valid_tc
@@ -28,10 +28,6 @@ _LIMIT_RE = re.compile(r"[+-]?(?:\d{1,3}(?:\.\d{3})+|\d+)")
 _DEFAULT_LIMIT_LABEL = f"{DEFAULT_RESULT_LIMIT:,}".replace(",", ".")
 
 
-def _basename(path: str) -> str:
-    return path.rsplit("/", 1)[-1]
-
-
 def _saved_path(message: str) -> str | None:
     """Kaydedildi mesajından dosya yolunu çıkarır; yoksa None döner."""
     prefix = "Kaydedildi: "
@@ -41,7 +37,7 @@ def _saved_path(message: str) -> str | None:
 def _public_result(message: str) -> str:
     """Kaydedildi mesajındaki mutlak yolu `index/<dosya>` olarak gösterir."""
     path = _saved_path(message)
-    return f"Kaydedildi: index/{_basename(path)}" if path is not None else message
+    return f"Kaydedildi: index/{os.path.basename(path)}" if path is not None else message
 
 
 IoRunner = Callable[..., Awaitable]
@@ -191,7 +187,14 @@ class BaseApp:
                 f"Satır sınırı sayı değil; {_DEFAULT_LIMIT_LABEL} kayıt uygulanacak.",
             )
             return DEFAULT_RESULT_LIMIT
-        return limit if limit > 0 else None
+        if limit <= 0:
+            self._notify(
+                "warn",
+                "Geçersiz satır sınırı",
+                f"Satır sınırı pozitif olmalı; {_DEFAULT_LIMIT_LABEL} kayıt uygulanacak.",
+            )
+            return DEFAULT_RESULT_LIMIT
+        return limit
 
     def _collect_criteria(self) -> dict[str, str]:
         raise NotImplementedError
@@ -254,6 +257,7 @@ class BaseApp:
                 f"Uzak erişim için {ALLOW_REMOTE_ENV}=1 gerekli; "
                 "uygulama kimlik doğrulaması içermez."
             )
+        ensure_index_dir()
         removed = cleanup_index(INDEX_DIR)
         if removed:
             logging.info(f"index temizliği: {len(removed)} dosya silindi")
@@ -262,6 +266,7 @@ class BaseApp:
         def shutdown() -> None:
             for client in tuple(clients):
                 client.destroy()
+            DatabaseProvider.closeall()
 
         def root() -> None:
             client = self._new_client_app()
@@ -350,9 +355,14 @@ class DataProphetApp(BaseApp):
         }
 
     async def _search_limit_and_confirm(self, criteria: dict[str, str]) -> tuple[bool, int | None]:
-        if any("%" in value for value in criteria.values()) and not await self._dialogs.confirm(
+        wide = any("%" in value for value in criteria.values()) or any(
+            field in UNINDEXED_SEARCH_FIELDS for field in criteria
+        )
+        if wide and not await self._dialogs.confirm(
             "Geniş Tarama",
-            "Kriterlerden biri '%' içeriyor; bu tüm tabloyu tarar (108M satır).\nDevam edilsin mi?",
+            "Kriterlerden biri '%' içeriyor veya indekssiz bir alan "
+            "(GSM, Doğum Yeri, Memleket Köyü) kullanıyor; bu tüm tabloyu "
+            "tarayabilir (108M satır).\nDevam edilsin mi?",
         ):
             return False, None
         limit = self._requested_limit()
@@ -368,7 +378,10 @@ class DataProphetApp(BaseApp):
             path, count, duration = await self._io_runner(
                 self.search_service.search, criteria, limit=limit
             )
-            msg = f"{count} kayıt bulundu.\nSüre: {duration:.2f}s\nDosya: index/{_basename(path)}"
+            msg = (
+                f"{count} kayıt bulundu.\nSüre: {duration:.2f}s\n"
+                f"Dosya: index/{os.path.basename(path)}"
+            )
             if count >= 500_000:
                 msg += "\n\nDikkat: büyük sonuç kümesi, görüntüleme yavaş olabilir."
             self._notify("info", "Tamamlandı", msg)
@@ -387,10 +400,6 @@ class DataProphetApp(BaseApp):
             self._notify("error", "Hata", f"Soy ağacı hatası: {exc.__class__.__name__}")
         finally:
             self._finish_job()
-
-    def destroy(self) -> None:
-        super().destroy()
-        DatabaseProvider.closeall()
 
     def _new_client_app(self) -> DataProphetApp:
         """Her tarayıcı istemcisi için ayrı kontrolör üretir."""

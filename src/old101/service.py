@@ -1,15 +1,21 @@
+import logging
 import time
 from collections.abc import Iterator, Sequence
 from datetime import datetime
-from itertools import chain
+from itertools import batched, chain
 from pathlib import Path
 
 from ..database import DatabaseProvider
 from ..paths import INDEX_DIR, ensure_index_dir
-from ..services.base import BaseService, build_conditions, parent_criteria
+from ..services.base import (
+    IN_CHUNK_SIZE,
+    BaseService,
+    QueryError,
+    build_conditions,
+    parent_criteria,
+)
 from ..services.gsm import GsmStore
 from ..utils import (
-    batched,
     csv_cell,
     format_criteria,
     in_clause,
@@ -63,8 +69,6 @@ CSV_HEADER_SEARCH = [
 CSV_HEADER_TREE = ["Kategori", *CSV_HEADER_SEARCH, "GSM"]
 # Akıtmalı aramada her `fetchmany` çağrısının satır sayısı.
 FETCH_BATCH = 5000
-# Tek `IN (...)` sorgusundaki TC sayısı; kalabalık ailelerde parametre listesini sınırlar.
-IN_CHUNK_SIZE = 500
 _SELECT = f"SELECT {', '.join(FIELDS)} FROM `101m`"
 _SEARCH_FIELD_VALUES = frozenset(SEARCH_FIELDS.values())
 
@@ -93,7 +97,7 @@ class Old101Service(BaseService):
         """TC listesini parçalı `IN` sorgusuyla çekip TC -> kişi haritası döner."""
         found: dict[str, dict] = {}
         valid = [tc for tc in dict.fromkeys(tcs) if is_valid_tc(tc)]
-        for chunk in batched(valid, IN_CHUNK_SIZE):
+        for chunk in batched(valid, IN_CHUNK_SIZE, strict=False):
             placeholders, params = in_clause(chunk)
             rows = self.execute_query(
                 self._main_section,
@@ -108,7 +112,7 @@ class Old101Service(BaseService):
         """Ebeveyn TC'lerinin çocuklarını tek sorguda ebeveyne göre gruplar."""
         grouped: dict[str, list[dict]] = {}
         valid = [tc for tc in dict.fromkeys(tcs) if is_valid_tc(tc)]
-        for chunk in batched(valid, IN_CHUNK_SIZE):
+        for chunk in batched(valid, IN_CHUNK_SIZE, strict=False):
             placeholders, params = in_clause(chunk)
             rows = self.execute_query(
                 self._main_section,
@@ -143,7 +147,7 @@ class Old101Service(BaseService):
 
     @staticmethod
     def _label(person: dict, suffix: str) -> str:
-        return f"{person.get('ADI', '')} {person.get('SOYADI', '')}".strip() + suffix
+        return f"{person.get('ADI') or ''} {person.get('SOYADI') or ''}".strip() + suffix
 
     @staticmethod
     def _target(name: str) -> Path:
@@ -245,13 +249,20 @@ class Old101Service(BaseService):
         gsm_cache = GsmStore(lambda query, params: self.execute_query("GSMDATA", query, params))
         gsm_map: dict[str, list[str]] = {}
         tcs = [str(person.get("TC") or "") for person, _ in entries]
-        for chunk in batched([tc for tc in dict.fromkeys(tcs) if is_valid_tc(tc)], IN_CHUNK_SIZE):
-            gsm_map.update(gsm_cache.for_tcs(chunk))
+        try:
+            for chunk in batched(
+                [tc for tc in dict.fromkeys(tcs) if is_valid_tc(tc)],
+                IN_CHUNK_SIZE,
+                strict=False,
+            ):
+                gsm_map.update(gsm_cache.for_tcs(chunk))
+        except QueryError:
+            logging.warning("GSMDATA sorgusu başarısız; GSM numaraları atlandı")
 
         def gsm_text(person: dict) -> str:
             return ", ".join(gsm_map.get(str(person.get("TC") or ""), [])) or "Yok"
 
-        name = safe_filename(f"{main.get('ADI', '')}_{main.get('SOYADI', '')}")
+        name = safe_filename(f"{main.get('ADI') or ''}_{main.get('SOYADI') or ''}")
         path = self._target(f"{name}.csv")
         rows = (self._cell(person, category, gsm_text(person)) for person, category in entries)
         write_csv(path, CSV_HEADER_TREE, rows)

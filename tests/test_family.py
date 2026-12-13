@@ -97,7 +97,7 @@ class TestGetFullPerson(unittest.TestCase):
         self.assertEqual(service.section_calls("ADRESSDATA"), [])
         self.assertNotIn(TC_MAIN, service._person_cache)
 
-    def test_full_row_gets_cleaned_address_and_gsm_list(self):
+    def test_full_row_gets_address_and_gsm_list(self):
         service = _FakeFamily()
         service.full_rows = [_row(TC_MAIN, ad="ALİ", soyad="YILMAZ")]
         service.address_rows = [{"GUNCELADRES": "Atatürk Mah. 5. Sokak No: 12 Daire: 3"}]
@@ -107,13 +107,14 @@ class TestGetFullPerson(unittest.TestCase):
 
         self.assertEqual(person.TC, TC_MAIN)
         self.assertEqual(person.AD, "ALİ")
-        self.assertEqual(person.GUNCELADRES, "Atatürk Mah. 5. Sokak No:")
+        self.assertEqual(person.GUNCELADRES, "Atatürk Mah. 5. Sokak No: 12 Daire: 3")
         self.assertEqual(person.GSM_LIST, ["5551112233"])
         self.assertIs(service._person_cache[TC_MAIN], person)
         query, params = service.section_calls("FULLDATA")[0][1:]
         self.assertIn("FROM `109m` WHERE TC = %s", query)
         self.assertEqual(params, (TC_MAIN,))
         self.assertEqual(service.section_calls("ADRESSDATA")[0][2], (TC_MAIN,))
+        self.assertIn("ORDER BY ID DESC LIMIT 1", service.section_calls("ADRESSDATA")[0][1])
         self.assertEqual(service.section_calls("GSMDATA")[0][2], (TC_MAIN,))
 
     def test_first_full_row_and_first_address_are_used(self):
@@ -130,7 +131,7 @@ class TestGetFullPerson(unittest.TestCase):
         person = service.get_full_person(TC_MAIN)
 
         self.assertEqual(person.AD, "İLK")
-        self.assertEqual(person.GUNCELADRES, "Birinci")
+        self.assertEqual(person.GUNCELADRES, "Birinci Mahalle Sokak No")
 
     def test_second_call_returns_same_instance_without_queries(self):
         service = _FakeFamily()
@@ -186,7 +187,7 @@ class TestGetRelatives(unittest.TestCase):
         self.assertIs(people[0], cached)
         self.assertEqual(people[0].AD, "ÖNBELLEK")
         self.assertEqual(people[1].AD, "ÇOCUK")
-        self.assertEqual(people[1].GUNCELADRES, "Mahalle")
+        self.assertEqual(people[1].GUNCELADRES, "Mahalle Sokak No 5")
         self.assertEqual(people[1].GSM_LIST, ["5551112233"])
         for section in ("ADRESSDATA", "GSMDATA"):
             self.assertEqual(service.section_calls(section)[0][2], (TC_CHILD,))
@@ -235,6 +236,19 @@ class TestBatchFetchDetails(unittest.TestCase):
             query, params = service.section_calls(section)[0][1:]
             self.assertIn("IN (%s,%s)", query)
             self.assertEqual(params, (TC_MAIN, TC_CHILD))
+
+    def test_duplicate_tc_keeps_latest_address(self):
+        service = _FakeFamily()
+        service.address_rows = [
+            {"TC": TC_MAIN, "GUNCELADRES": "Yeni adres"},
+            {"TC": TC_MAIN, "GUNCELADRES": "Eski adres"},
+        ]
+
+        addr_map, _ = service._batch_fetch_details([TC_MAIN])
+
+        self.assertEqual(addr_map, {TC_MAIN: "Yeni adres"})
+        query = service.section_calls("ADRESSDATA")[0][1]
+        self.assertIn("ORDER BY TC, ID DESC", query)
 
     def test_large_tc_list_is_chunked(self):
         service = _FakeFamily()
@@ -298,11 +312,26 @@ class TestFetchAncestors(unittest.TestCase):
         )
         self.assertEqual([p.TC for _, p in entries], [TC_MOTHER, TC_GM, TC_GF, TC_FATHER])
         grandparent = entries[1][1]
-        self.assertEqual(grandparent.GUNCELADRES, "Mahalle")
+        self.assertEqual(grandparent.GUNCELADRES, "Mahalle Sokak No 5")
         self.assertEqual(grandparent.GSM_LIST, ["5551112233"])
         self.assertIs(entries[3][1], cached_father)
         self.assertEqual(entries[3][1].AD, "ÖNBELLEK")
         self.assertEqual(service.section_calls("ADRESSDATA")[0][2], (TC_MOTHER, TC_GM, TC_GF))
+
+    def test_fathers_mother_is_babaanne(self):
+        service = _FakeFamily()
+        service.full_queue = [
+            [_row(TC_FATHER, annetc=TC_GM, babatc=TC_GF)],
+            [_row(TC_GM), _row(TC_GF)],
+        ]
+        main = Person(TC=TC_MAIN, BABATC=TC_FATHER)
+
+        entries = service._fetch_ancestors(main)
+
+        self.assertEqual(
+            [label for label, _ in entries],
+            ["Baba", "Babaanne(Baba)", "Dede(Baba)"],
+        )
 
     def test_parents_fetched_once_and_only_missing_grandparents_queried(self):
         service = _FakeFamily()
@@ -352,7 +381,7 @@ class TestFetchAncestors(unittest.TestCase):
 
         self.assertEqual(
             [label for label, _ in entries],
-            ["Anne", "Anneanne(Anne)", "Dede(Anne)", "Baba", "Anneanne(Baba)", "Dede(Baba)"],
+            ["Anne", "Anneanne(Anne)", "Dede(Anne)", "Baba", "Babaanne(Baba)", "Dede(Baba)"],
         )
         full_calls = service.section_calls("FULLDATA")
         self.assertEqual([c[2] for c in full_calls], [(TC_MOTHER,), (TC_GM, TC_GF)])
@@ -401,7 +430,7 @@ class TestGetChildrenByParents(unittest.TestCase):
             {tc: [p.TC for p in people] for tc, people in grouped.items()},
             {
                 TC_MOTHER: [TC_CHILD, TC_NEPHEW],
-                TC_FATHER: [TC_GC],
+                TC_FATHER: [TC_GC, TC_NEPHEW],
             },
         )
         query, params = service.section_calls("FULLDATA")[0][1:]
@@ -415,6 +444,18 @@ class TestGetChildrenByParents(unittest.TestCase):
         self.assertEqual(grouped, {})
         params = [call[2] for call in service.section_calls("FULLDATA")]
         self.assertEqual([len(values) for values in params], [IN_CHUNK_SIZE * 2, 6])
+
+    def test_child_is_not_duplicated_across_chunks(self):
+        service = _FakeFamily()
+        service.full_rows = [_row(TC_NEPHEW, annetc=TC_MOTHER, babatc=TC_FATHER)]
+
+        with patch("src.services.family.IN_CHUNK_SIZE", 1):
+            grouped = service._get_children_by_parents([TC_MOTHER, TC_FATHER])
+
+        self.assertEqual(
+            {tc: [p.TC for p in people] for tc, people in grouped.items()},
+            {TC_MOTHER: [TC_NEPHEW], TC_FATHER: [TC_NEPHEW]},
+        )
 
     def test_cached_child_is_reused(self):
         service = _FakeFamily()
@@ -451,14 +492,14 @@ class TestResolvePerson(unittest.TestCase):
         self.assertEqual(person.GSM_LIST, [])
         self.assertIs(service._person_cache[TC_MAIN], person)
 
-    def test_maps_are_applied_and_address_cleaned(self):
+    def test_maps_are_applied(self):
         service = _FakeFamily()
         person = service._resolve_person(
             _row(TC_MAIN),
             {TC_MAIN: "Mahalle Sokak No 5"},
             {TC_MAIN: ["5551112233"]},
         )
-        self.assertEqual(person.GUNCELADRES, "Mahalle")
+        self.assertEqual(person.GUNCELADRES, "Mahalle Sokak No 5")
         self.assertEqual(person.GSM_LIST, ["5551112233"])
 
     def test_cache_wins_over_new_maps(self):
@@ -475,10 +516,10 @@ class TestResolvePerson(unittest.TestCase):
 
 
 class TestMaterializeOne(unittest.TestCase):
-    def test_cleans_address_and_caches_person(self):
+    def test_stores_address_and_caches_person(self):
         service = _FakeFamily()
         person = service._materialize_one(_row(TC_MAIN), "Mahalle Sokak No 5", ["555"])
-        self.assertEqual(person.GUNCELADRES, "Mahalle")
+        self.assertEqual(person.GUNCELADRES, "Mahalle Sokak No 5")
         self.assertEqual(person.GSM_LIST, ["555"])
         self.assertIs(service._person_cache[TC_MAIN], person)
 

@@ -1,4 +1,5 @@
 import logging
+import os
 
 from nicegui import ui
 
@@ -9,7 +10,6 @@ from ..gui import (
     BaseApp,
     Dialogs,
     IoRunner,
-    _basename,
     _public_result,
 )
 from ..services.base import QueryError
@@ -121,7 +121,7 @@ class Old101App(BaseApp):
             self._notify(
                 "info",
                 "Bilgi",
-                f"Sonuçlar index/{_basename(path)} dosyasına yazıldı.\n"
+                f"Sonuçlar index/{os.path.basename(path)} dosyasına yazıldı.\n"
                 f"Toplam kayıt: {count}\nSüre: {duration:.2f}s",
             )
         except Exception as exc:

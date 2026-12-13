@@ -9,6 +9,8 @@ from ..database import DatabaseProvider
 from ..utils import is_valid_tc
 
 WHERE_PARENTS = "ANNETC = %s OR BABATC = %s"
+# Tek bir IN(...) sorgusundaki TC sayısı; kalabalık ailelerde parametre listesini sınırlar.
+IN_CHUNK_SIZE = 500
 _FIELD_RE = re.compile(r"[A-Z][A-Z0-9_]*")
 
 
@@ -26,8 +28,8 @@ def _raise_query_error(
 def build_query_condition(field: str, value: str) -> str:
     if not _FIELD_RE.fullmatch(field):
         raise ValueError(f"Geçersiz alan adı: {field}")
-    if field == "DOGUMTARIHI" and len(value) == 4 and value.isdigit():
-        return "LEFT(DOGUMTARIHI, 4) = %s"
+    if field in {"DOGUMTARIHI", "OLUMTARIHI"} and len(value) == 4 and value.isdigit():
+        return f"LEFT({field}, 4) = %s"
     if "%" in value:
         # SQL tarafında ESCAPE '\\' görünmesi için Python'da dört ters eğik çizgi kullanılır.
         return f"{field} LIKE %s ESCAPE '\\\\'"

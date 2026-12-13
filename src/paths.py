@@ -3,11 +3,13 @@ from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_DIR.parent
-CONFIG_PATH = PACKAGE_DIR / "config.ini"
+# Kaynak ağacında proje kökü, kurulu pakette çalışma dizini.
+_IS_SOURCE = (PROJECT_ROOT / "pyproject.toml").is_file()
+CONFIG_PATH = (PACKAGE_DIR if _IS_SOURCE else Path.cwd()) / "config.ini"
 
 CONFIG_ENV = "DATAPROPHET_CONFIG"
 ALLOW_REMOTE_ENV = "DATAPROPHET_ALLOW_REMOTE"
-INDEX_DIR = PROJECT_ROOT / "index"
+INDEX_DIR = (PROJECT_ROOT if _IS_SOURCE else Path.cwd()) / "index"
 
 
 def ensure_index_dir() -> Path:

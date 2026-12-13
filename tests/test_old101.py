@@ -329,6 +329,10 @@ class ServiceTestCase(unittest.TestCase):
             self.service._label({"ADI": "Ali", "SOYADI": "Yaşar"}, "'ın Çocuğu"),
             "Ali Yaşar'ın Çocuğu",
         )
+        self.assertEqual(
+            self.service._label({"ADI": "Ali", "SOYADI": None}, "'ın Çocuğu"),
+            "Ali'ın Çocuğu",
+        )
 
     def test_write_failure_removes_partial_file(self):
         path = self.root / "partial.csv"
@@ -504,16 +508,18 @@ class ServiceTestCase(unittest.TestCase):
         self.assertTrue(Path(path).exists())
         self.assertTrue(cursor.closed)
 
-    def test_gsm_connect_failure_closes_main_connection(self):
+    def test_gsm_connect_failure_keeps_tree_without_gsm(self):
         self.make_family_db()
         main_conn = FakeConnection(self.db)
         self._conn_by_section["OLD101"] = main_conn
         self._conn_errors["GSMDATA"] = RuntimeError("gsm down")
-        with self.assertRaisesRegex(QueryError, "gsm down"):
-            self.service.family_tree(VALID_TC)
+        message, count = self.service.family_tree(VALID_TC)
+        self.assertTrue(message.startswith("Kaydedildi: "))
+        self.assertGreater(count, 0)
+        self.assertTrue(Path(message.removeprefix("Kaydedildi: ")).exists())
         self.assertTrue(main_conn.closed)
 
-    def test_gsm_cursor_failure_is_wrapped_and_connections_close(self):
+    def test_gsm_cursor_failure_keeps_tree_without_gsm(self):
         self.make_family_db()
         main_conn = FakeConnection(self.db)
         main_cursor = FakeCursor(self.db)
@@ -521,8 +527,10 @@ class ServiceTestCase(unittest.TestCase):
         gsm_conn = FakeConnection(self.db)
         gsm_conn.cursor = Mock(side_effect=RuntimeError("gsm cursor"))
         self._conn_by_section = {"OLD101": main_conn, "GSMDATA": gsm_conn}
-        with self.assertRaisesRegex(QueryError, "gsm cursor"):
-            self.service.family_tree(VALID_TC)
+        message, count = self.service.family_tree(VALID_TC)
+        self.assertTrue(message.startswith("Kaydedildi: "))
+        self.assertGreater(count, 0)
+        self.assertTrue(Path(message.removeprefix("Kaydedildi: ")).exists())
         self.assertTrue(main_cursor.closed)
         self.assertTrue(main_conn.closed)
         self.assertTrue(gsm_conn.closed)
@@ -851,6 +859,7 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
             patch("src.gui.app.on_shutdown") as on_shutdown,
             patch("src.gui.ui.run") as ui_run,
             patch("src.gui.cleanup_index"),
+            patch("src.gui.DatabaseProvider.closeall") as closeall,
         ):
             app.run(port=9090, show=False)
             on_shutdown.assert_called_once()
@@ -880,6 +889,7 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
             self.assertIsNot(created[0][0], created[1][0])
             self.assertIs(created[0][1]["service"], app.service)
             self.assertIs(created[0][1]["dialogs"], app._dialogs)
+            closeall.assert_called_once_with()
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent

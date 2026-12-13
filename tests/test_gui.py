@@ -139,30 +139,35 @@ class TestGuiBuild(GuiTestCase):
             "Geçersiz satır sınırı",
             "Satır sınırı sayı değil; 500.000 kayıt uygulanacak.",
         )
-        for raw, expected, warns in (
-            ("500000", 500_000, False),
-            ("1000", 1_000, False),
-            ("1.000", 1_000, False),
-            ("1.000.000", 1_000_000, False),
-            ("500 000", 500_000, False),
-            ("500\u00a0000", 500_000, False),
-            ("500\u202f000", 500_000, False),
-            ("+500", 500, False),
-            ("-5", None, False),
-            ("0", None, False),
-            ("", None, False),
-            ("sınırsız", None, False),
-            ("SINIRSIZ", None, False),
-            ("unlimited", None, False),
-            ("abc", DEFAULT_RESULT_LIMIT, True),
-            ("1.2", DEFAULT_RESULT_LIMIT, True),
-            ("1.5", DEFAULT_RESULT_LIMIT, True),
+        positive_warn = (
+            "warn",
+            "Geçersiz satır sınırı",
+            "Satır sınırı pozitif olmalı; 500.000 kayıt uygulanacak.",
+        )
+        for raw, expected, warning in (
+            ("500000", 500_000, None),
+            ("1000", 1_000, None),
+            ("1.000", 1_000, None),
+            ("1.000.000", 1_000_000, None),
+            ("500 000", 500_000, None),
+            ("500\u00a0000", 500_000, None),
+            ("500\u202f000", 500_000, None),
+            ("+500", 500, None),
+            ("-5", DEFAULT_RESULT_LIMIT, positive_warn),
+            ("0", DEFAULT_RESULT_LIMIT, positive_warn),
+            ("", None, None),
+            ("sınırsız", None, None),
+            ("SINIRSIZ", None, None),
+            ("unlimited", None, None),
+            ("abc", DEFAULT_RESULT_LIMIT, warn),
+            ("1.2", DEFAULT_RESULT_LIMIT, warn),
+            ("1.5", DEFAULT_RESULT_LIMIT, warn),
         ):
             with self.subTest(raw=raw):
                 before = len(self.dialogs.messages)
                 app.limit_entry.value = raw
                 self.assertEqual(app._requested_limit(), expected)
-                self.assertEqual(self.dialogs.messages[before:], [warn] if warns else [])
+                self.assertEqual(self.dialogs.messages[before:], [warning] if warning else [])
 
     async def test_keyboard_hints_rendered(self):
         app = self.make_app()
@@ -228,6 +233,14 @@ class TestSearchClick(GuiTestCase):
         self.assertEqual(len(self.dialogs.confirmations), 1)
         self.assertFalse(app._busy)
         self.assertEqual(app.status_label.text, STATUS_READY)
+
+    async def test_unindexed_field_needs_confirmation(self):
+        app = self.make_app(answers=[False])
+        app.search_entries["GSM"].value = "5551112233"
+        await app._on_search_click()
+        self.assertEqual(self.dialogs.confirmations[0][0], "Geniş Tarama")
+        self.assertIn("indekssiz", self.dialogs.confirmations[0][1])
+        self.search_service.search.assert_not_called()
 
     async def test_unlimited_needs_confirmation(self):
         app = self.make_app(answers=[False])
@@ -457,20 +470,19 @@ class TestBusyIdle(GuiTestCase):
 
 
 class TestLifecycle(GuiTestCase):
-    async def test_destroy_closes_pools(self):
+    async def test_destroy_does_not_close_shared_pools(self):
         app = self.make_app()
         with patch("src.gui.DatabaseProvider.closeall") as closeall:
             app.destroy()
         self.assertTrue(app._closed)
-        closeall.assert_called_once_with()
+        closeall.assert_not_called()
 
     async def test_closed_app_skips_ui_callbacks(self):
         app = self.make_app()
-        with patch("src.gui.DatabaseProvider.closeall"):
-            app.destroy()
-            app._active_jobs = 1
-            with patch.object(app, "_set_idle") as idle:
-                await app._run_search({"AD": "A"})
+        app.destroy()
+        app._active_jobs = 1
+        with patch.object(app, "_set_idle") as idle:
+            await app._run_search({"AD": "A"})
         self.assertEqual(self.dialogs.messages, [])
         idle.assert_not_called()
 
@@ -480,6 +492,8 @@ class TestLifecycle(GuiTestCase):
             patch("src.gui.app.on_shutdown") as on_shutdown,
             patch("src.gui.ui.run") as ui_run,
             patch("src.gui.cleanup_index") as cleanup,
+            patch("src.gui.ensure_index_dir") as ensure,
+            patch("src.gui.DatabaseProvider.closeall") as closeall,
         ):
             app.run(port=9000, show=False)
             on_shutdown.assert_called_once()
@@ -492,8 +506,10 @@ class TestLifecycle(GuiTestCase):
                 root()
             client.build.assert_called_once_with()
             shutdown()
+        ensure.assert_called_once_with()
         cleanup.assert_called_once_with(INDEX_DIR)
         client.destroy.assert_called_once_with()
+        closeall.assert_called_once_with()
         ui_run.assert_called_once()
         self.assertEqual(
             (kwargs["host"], kwargs["port"], kwargs["show"], kwargs["reload"]),
@@ -537,7 +553,11 @@ class TestLifecycle(GuiTestCase):
 
     async def test_root_factory_creates_independent_controllers(self):
         app = self.make_app()
-        with patch("src.gui.ui.run") as ui_run, patch("src.gui.app.on_shutdown") as shutdown:
+        with (
+            patch("src.gui.ui.run") as ui_run,
+            patch("src.gui.app.on_shutdown") as shutdown,
+            patch("src.gui.DatabaseProvider.closeall"),
+        ):
             app.run(port=9000, show=False)
         root = ui_run.call_args.kwargs["root"]
         shutdown.assert_called_once()

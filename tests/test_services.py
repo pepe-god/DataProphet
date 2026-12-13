@@ -317,6 +317,12 @@ class TestBuildQueryCondition(unittest.TestCase):
             "LEFT(DOGUMTARIHI, 4) = %s",
         )
 
+    def test_death_year_uses_left(self):
+        self.assertEqual(
+            build_query_condition("OLUMTARIHI", "2021"),
+            "LEFT(OLUMTARIHI, 4) = %s",
+        )
+
     def test_full_birth_date_uses_equality(self):
         self.assertEqual(
             build_query_condition("DOGUMTARIHI", "1985-01-02"),
@@ -330,7 +336,7 @@ class TestBuildQueryCondition(unittest.TestCase):
         self.assertEqual(build_query_condition("DOGUMTARIHI", "198"), "DOGUMTARIHI = %s")
 
     def test_four_digit_value_of_other_field_stays_equality(self):
-        # Alan adı karşılaştırması yıl kısaltmasını yalnız DOGUMTARIHI'ye uygulamalı.
+        # Yıl kısaltması yalnız tarih alanlarına uygulanmalı.
         self.assertEqual(build_query_condition("TC", "1985"), "TC = %s")
         self.assertEqual(build_query_condition("AD", "1985"), "AD = %s")
 
@@ -437,13 +443,12 @@ class TestSaveToCsv(unittest.TestCase):
         write_csv("sade.csv", ["AD"], [["ALİ"]])
         self.assertFalse(os.path.exists("sade.csv.meta.txt"))
 
-    def test_metadata_write_failure_removes_csv(self):
-        with (
-            patch("src.utils.write_metadata", side_effect=OSError("disk dolu")),
-            self.assertRaises(OSError),
-        ):
+    def test_metadata_write_failure_keeps_csv(self):
+        with patch("src.utils.write_metadata", side_effect=OSError("disk dolu")):
             write_csv("meta.csv", ["AD"], [["ALİ"]], metadata={"adet": 1})
-        self.assertFalse(os.path.exists("meta.csv"))
+        self.assertTrue(os.path.exists("meta.csv"))
+        with open("meta.csv", encoding="utf-8") as handle:
+            self.assertIn("ALİ", handle.read())
         self.assertFalse(os.path.exists("meta.csv.meta.txt"))
 
     def test_row_write_failure_removes_partial_file(self):

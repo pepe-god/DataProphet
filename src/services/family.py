@@ -1,25 +1,14 @@
 import logging
 from collections.abc import Callable
+from itertools import batched
 
 from ..models import DB_FIELDS_LIST, FAMILY_CSV_HEADER, Person
 from ..paths import INDEX_DIR, ensure_index_dir
-from ..utils import (
-    batched,
-    clean_address,
-    in_clause,
-    is_valid_tc,
-    mask_tc,
-    safe_filename,
-    unique_path,
-    write_csv,
-)
-from .base import WHERE_PARENTS, BaseService, QueryError, parent_criteria
+from ..utils import in_clause, is_valid_tc, mask_tc, safe_filename, unique_path, write_csv
+from .base import IN_CHUNK_SIZE, WHERE_PARENTS, BaseService, QueryError, parent_criteria
 from .gsm import GsmStore
 
 PERSON_SELECT = f"SELECT {', '.join(DB_FIELDS_LIST)} FROM `109m`"
-
-# Tek bir IN(...) sorgusundaki TC sayısı; kalabalık ailelerde parametre listesini sınırlar.
-IN_CHUNK_SIZE = 500
 
 
 class FamilyService(BaseService):
@@ -42,7 +31,9 @@ class FamilyService(BaseService):
         row = res[0]
 
         addr_res = self.execute_query(
-            "ADRESSDATA", "SELECT GUNCELADRES FROM adresv2 WHERE TC = %s", (tc,)
+            "ADRESSDATA",
+            "SELECT GUNCELADRES FROM adresv2 WHERE TC = %s ORDER BY ID DESC LIMIT 1",
+            (tc,),
         )
         address = addr_res[0]["GUNCELADRES"] if addr_res else ""
         return self._materialize_one(row, address, self._fetch_gsm_numbers(tc))
@@ -78,7 +69,7 @@ class FamilyService(BaseService):
         if cached is not None:
             return cached
         person = Person.from_dict(row)
-        person.GUNCELADRES = clean_address(address)
+        person.GUNCELADRES = address or ""
         person.GSM_LIST = gsms
         self._person_cache[tc] = person
         return person
@@ -140,8 +131,9 @@ class FamilyService(BaseService):
             logging.info(f"--- {label} bulundu")
 
             parent = parent_map[tc]
+            grandmother = "Babaanne" if label == "Baba" else "Anneanne"
             for gt_tc, gt_label in [
-                (parent["ANNETC"], f"Anneanne({label})"),
+                (parent["ANNETC"], f"{grandmother}({label})"),
                 (parent["BABATC"], f"Dede({label})"),
             ]:
                 if is_valid_tc(gt_tc) and gt_tc in person_map:
@@ -196,7 +188,8 @@ class FamilyService(BaseService):
         grouped: dict[str, list[Person]] = {}
         unique_tcs = list(dict.fromkeys(parent_tcs))
         parent_set = set(unique_tcs)
-        for chunk in batched(unique_tcs, IN_CHUNK_SIZE):
+        seen: set[tuple[str, str]] = set()
+        for chunk in batched(unique_tcs, IN_CHUNK_SIZE, strict=False):
             placeholders, params = in_clause(chunk)
             res = self.execute_query(
                 "FULLDATA",
@@ -204,8 +197,13 @@ class FamilyService(BaseService):
                 params * 2,
             )
             for p in self._materialize(res):
-                parent_tc = p.ANNETC if p.ANNETC in parent_set else p.BABATC
-                grouped.setdefault(parent_tc, []).append(p)
+                child_tc = str(p.TC)
+                for parent_tc in {p.ANNETC, p.BABATC} & parent_set:
+                    key = (parent_tc, child_tc)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    grouped.setdefault(parent_tc, []).append(p)
         return grouped
 
     def _batch_fetch_details(self, tcs: list) -> tuple[dict[str, str], dict[str, list[str]]]:
@@ -214,17 +212,19 @@ class FamilyService(BaseService):
         if not tcs:
             return addr_map, gsm_map
         unique_tcs = list(dict.fromkeys(tcs))
-        for chunk in batched(unique_tcs, IN_CHUNK_SIZE):
+        for chunk in batched(unique_tcs, IN_CHUNK_SIZE, strict=False):
             placeholders, params = in_clause(chunk)
             addr_res = self.execute_query(
                 "ADRESSDATA",
-                f"SELECT TC, GUNCELADRES FROM adresv2 WHERE TC IN ({placeholders})",
+                f"SELECT TC, GUNCELADRES FROM adresv2 WHERE TC IN ({placeholders}) "
+                "ORDER BY TC, ID DESC",
                 params,
             )
             for r in addr_res:
-                addr_map[str(r["TC"])] = r["GUNCELADRES"]
+                # Aynı TC için en yeni adres ilk sırada; ilk değeri koru.
+                addr_map.setdefault(str(r["TC"]), r["GUNCELADRES"])
         try:
-            for chunk in batched(unique_tcs, IN_CHUNK_SIZE):
+            for chunk in batched(unique_tcs, IN_CHUNK_SIZE, strict=False):
                 gsm_map.update(self._gsm_store.for_tcs(chunk))
         except QueryError:
             logging.warning("GSMDATA sorgusu başarısız; GSM numaraları atlandı")

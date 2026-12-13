@@ -1,28 +1,22 @@
 import contextlib
 import csv
+import logging
 import os
 import re
-from collections.abc import Callable, Container, Iterable, Iterator, Sequence
+from collections.abc import Callable, Container, Iterable, Sequence
 from pathlib import Path
 
-_ADDRESS_PATTERN = re.compile(r"\s+(\S+\s+){2}\S+$")
 _UNSAFE_FILENAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 # CSV hücresinde formül olarak yorumlanabilecek başlangıç karakterleri
 # (strip boşlukları kırptığı için \t ve \r buraya ulaşamaz)
 _FORMULA_CHARS = frozenset("=+-@")
 META_SUFFIX = ".meta.txt"
+PART_SUFFIX = ".part"
 
 
 def is_valid_tc(tc: str | None) -> bool:
     """TC numarasının geçerli bir formatta olup olmadığını kontrol eder."""
     return bool(tc and len(tc) == 11 and tc.isdigit() and tc != "00000000000")
-
-
-def clean_address(address: str | None) -> str:
-    """Adres bilgisindeki gereksiz desenleri temizler."""
-    if not address:
-        return ""
-    return _ADDRESS_PATTERN.sub("", address).strip()
 
 
 def mask_tc(tc: object) -> str:
@@ -102,14 +96,6 @@ def in_clause(values: Sequence[object]) -> tuple[str, tuple]:
     return ("%s," * len(values))[:-1], tuple(values)
 
 
-def batched[T](values: Sequence[T], size: int) -> Iterator[Sequence[T]]:
-    """Bir diziyi en fazla `size` öğeli parçalara böler."""
-    if size <= 0:
-        raise ValueError("parça boyutu pozitif olmalı")
-    for start in range(0, len(values), size):
-        yield values[start : start + size]
-
-
 def mask_value(field: str, value: str) -> str:
     """Kriter değerini log/meta için güvenli hale getirir."""
     return mask_tc(value) if field == "TC" else "***"
@@ -142,23 +128,37 @@ def write_csv(
     metadata: dict | None = None,
     metadata_factory: Callable[[], dict] | None = None,
 ) -> str:
-    """CSV'yi 0600 açıp akıtarak yazar; hatada CSV ve metadata'yı siler."""
+    """CSV'yi 0600 açıp akıtarak yazar; yarım dosya bırakmadan yayımlar.
+
+    Veri satırları `.part` dosyasına yazılır ve ancak tamamlanınca son ada
+    taşınır. Metadata yazılamazsa CSV korunur; metadata bilgi dosyasıdır.
+    """
     path = Path(filename)
+    part = path.with_name(f"{path.name}{PART_SUFFIX}")
+    meta_path = Path(f"{path}.meta.txt")
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        fd = _open_owner_only(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+        fd = _open_owner_only(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             writer = csv.writer(handle)
             writer.writerow(header)
             writer.writerows(rows)
-        values = metadata_factory() if metadata_factory is not None else metadata
-        if values:
-            write_metadata(path, values)
+        os.replace(part, path)
     except BaseException:
-        for stray in (path, Path(f"{path}.meta.txt")):
+        for stray in (part, path, meta_path):
             with contextlib.suppress(OSError):
                 stray.unlink()
         raise
+
+    try:
+        values = metadata_factory() if metadata_factory is not None else metadata
+        if values:
+            write_metadata(path, values)
+    except Exception as exc:
+        # Veri tamamlandı; yan bilgi dosyası yüzünden CSV'yi silme.
+        with contextlib.suppress(OSError):
+            meta_path.unlink()
+        logging.warning("Metadata yazılamadı: %s (%s)", meta_path, exc)
     return str(path)
 
 
@@ -172,13 +172,14 @@ def _unlink(path: Path) -> Path | None:
 def cleanup_index(index_dir: Path) -> list[Path]:
     """Eşleşen CSV'si olmayan `.meta.txt` dosyalarını siler; silinenleri döner.
 
-    Uygulama açılışında çağrılır; CSV'lere ve çalışan işlerin çıktısına dokunmaz.
+    Uygulama açılışında çağrılır; tamamlanmış CSV'lere ve çalışan işlerin çıktısına
+    dokunmaz.
     """
     index_dir = Path(index_dir)
     if not index_dir.is_dir():
         return []
     # Tek scandir geçişi: is_file() dizin girişinden gelir, dosya başına ayrıca stat gerekmez.
-    # shortcut: isim kümesi tarama anlık görüntüsüdür; açılışta eşzamanlı yazan yok.
+    # Meta yalnız CSV son ada taşındıktan sonra yazılır; eşzamanlı yazım bu kuralı bozmaz.
     with os.scandir(index_dir) as it:
         entries = list(it)
     names = {entry.name for entry in entries}

@@ -6,8 +6,6 @@ from pathlib import Path
 from unittest import mock
 
 from src.utils import (
-    batched,
-    clean_address,
     cleanup_index,
     coerce_ints,
     csv_cell,
@@ -57,28 +55,6 @@ class TestIsValidTc(unittest.TestCase):
         self.assertFalse(is_valid_tc("12345678901 "))
         self.assertFalse(is_valid_tc("+1234567890"))
         self.assertFalse(is_valid_tc("-1234567890"))
-
-
-class TestCleanAddress(unittest.TestCase):
-    def test_empty_inputs(self):
-        self.assertEqual(clean_address(None), "")
-        self.assertEqual(clean_address(""), "")
-
-    def test_removes_trailing_address_noise(self):
-        self.assertEqual(
-            clean_address("ATATÜRK MAH. 123 SOK. NO:5 DAİRE:3"),
-            "ATATÜRK MAH. 123",
-        )
-
-    def test_three_tokens_are_left_untouched(self):
-        self.assertEqual(clean_address("A B C"), "A B C")
-
-    def test_four_tokens_keep_only_first(self):
-        self.assertEqual(clean_address("A B C D"), "A")
-
-    def test_surrounding_whitespace_is_stripped(self):
-        self.assertEqual(clean_address("  A B C  "), "A B C")
-        self.assertEqual(clean_address("   "), "")
 
 
 class TestMaskTc(unittest.TestCase):
@@ -255,12 +231,6 @@ class TestSharedHelpers(unittest.TestCase):
         self.assertEqual(in_clause(["1", "2"]), ("%s,%s", ("1", "2")))
         self.assertEqual(in_clause([]), ("", ()))
 
-    def test_batched_keeps_order_and_handles_edges(self):
-        self.assertEqual(list(batched([1, 2, 3, 4, 5], 2)), [[1, 2], [3, 4], [5]])
-        self.assertEqual(list(batched([], 2)), [])
-        with self.assertRaisesRegex(ValueError, "pozitif"):
-            list(batched([1], 0))
-
     def test_format_criteria_masks_and_filters(self):
         self.assertEqual(
             format_criteria({"TC": "12345678901", "AD": "Ali", "BAD": "x"}, allowed={"TC", "AD"}),
@@ -284,6 +254,7 @@ class TestWriteCsv(unittest.TestCase):
         meta = Path(str(self.path) + ".meta.txt")
         self.assertEqual(meta.read_text(encoding="utf-8"), "k\tv\n")
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+        self.assertFalse(self.path.with_name(f"{self.path.name}.part").exists())
 
     def test_metadata_factory_sees_all_rows(self):
         count = 0
@@ -307,7 +278,7 @@ class TestWriteCsv(unittest.TestCase):
         self.assertFalse(self.path.exists())
         self.assertFalse(Path(str(self.path) + ".meta.txt").exists())
 
-    def test_metadata_factory_failure_removes_csv_and_stale_sidecar(self):
+    def test_metadata_factory_failure_keeps_completed_csv(self):
         stale = Path(str(self.path) + ".meta.txt")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text("eski csv", encoding="utf-8")
@@ -317,11 +288,10 @@ class TestWriteCsv(unittest.TestCase):
         def factory():
             raise boom
 
-        with self.assertRaises(RuntimeError) as raised:
-            write_csv(self.path, ["h"], [["a"]], metadata_factory=factory)
-        self.assertIs(raised.exception, boom)
-        self.assertFalse(self.path.exists())
+        write_csv(self.path, ["h"], [["a"]], metadata_factory=factory)
+        self.assertTrue(self.path.exists())
         self.assertFalse(stale.exists())
+        self.assertEqual(self.path.read_text(encoding="utf-8").splitlines(), ["h", "a"])
 
     def test_stale_sidecar_is_removed_on_row_failure(self):
         stale = Path(str(self.path) + ".meta.txt")
@@ -336,6 +306,7 @@ class TestWriteCsv(unittest.TestCase):
             write_csv(self.path, ["h"], rows(), metadata={"k": "v"})
         self.assertFalse(self.path.exists())
         self.assertFalse(stale.exists())
+        self.assertFalse(self.path.with_name(f"{self.path.name}.part").exists())
 
 
 class TestCleanupIndex(unittest.TestCase):
@@ -353,6 +324,11 @@ class TestCleanupIndex(unittest.TestCase):
 
     def test_missing_directory_is_noop(self):
         self.assertEqual(cleanup_index(self.dir / "yok"), [])
+
+    def test_partial_csv_is_not_touched(self):
+        partial = self.touch("arama.csv.part", 10)
+        self.assertEqual(cleanup_index(self.dir), [])
+        self.assertTrue(partial.exists())
 
     def test_orphan_metadata_is_removed(self):
         orphan = self.touch("eski.csv.meta.txt", 10)
