@@ -176,6 +176,24 @@ class TestGetFullPerson(unittest.TestCase):
         self.assertEqual(gsm_map[TC_MAIN], ["5551112233"])
         self.assertIn("ADRESSDATA sorgusu başarısız", logs.output[0])
 
+    def test_address_warning_is_logged_once(self):
+        service = _FakeFamily()
+        service.full_rows = [_row(TC_MAIN)]
+        service.address_error = QueryError("adres yok")
+        with self.assertLogs(level="WARNING") as logs:
+            service.get_full_person(TC_MAIN)
+            service._batch_fetch_details([TC_MAIN])
+        self.assertEqual(sum("Adres verisi" in line for line in logs.output), 1)
+
+    def test_gsm_warning_is_logged_once(self):
+        service = _FakeFamily()
+        service.full_rows = [_row(TC_MAIN)]
+        service.gsm_error = QueryError("gsm yok")
+        with self.assertLogs(level="WARNING") as logs:
+            service.get_full_person(TC_MAIN)
+            service._batch_fetch_details([TC_MAIN])
+        self.assertEqual(sum("GSM verisi" in line for line in logs.output), 1)
+
     def test_gsm_lookup_error_is_logged_and_yields_empty_list(self):
         service = _FakeFamily()
         service.full_rows = [_row(TC_MAIN)]

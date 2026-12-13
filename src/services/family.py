@@ -14,9 +14,18 @@ PERSON_SELECT = f"SELECT {', '.join(DB_FIELDS_LIST)} FROM `109m`"
 class FamilyService(BaseService):
     def __init__(self):
         self._person_cache: dict[str, Person] = {}
+        self._address_warned = False
+        self._gsm_warned = False
         self._gsm_store = GsmStore(
             lambda query, params: self.execute_query("GSMDATA", query, params)
         )
+
+    def _log_optional_failure(self, kind: str, message: str) -> None:
+        """Opsiyonel veri kaynağı hatasını hizmet ömründe bir kez loglar."""
+        flag = f"_{kind}_warned"
+        if not getattr(self, flag):
+            logging.warning(message)
+            setattr(self, flag, True)
 
     def get_full_person(self, tc: str) -> Person | None:
         if not is_valid_tc(tc):
@@ -38,7 +47,7 @@ class FamilyService(BaseService):
                 (tc,),
             )
         except QueryError as e:
-            logging.warning(f"Adres verisi alınamadı ({mask_tc(tc)}): {e}")
+            self._log_optional_failure("address", f"Adres verisi alınamadı ({mask_tc(tc)}): {e}")
         address = addr_res[0]["GUNCELADRES"] if addr_res else ""
         return self._materialize_one(row, address, self._fetch_gsm_numbers(tc))
 
@@ -46,7 +55,7 @@ class FamilyService(BaseService):
         try:
             return self._gsm_store.for_tc(tc)
         except QueryError as e:
-            logging.warning(f"GSM verisi alınamadı ({mask_tc(tc)}): {e}")
+            self._log_optional_failure("gsm", f"GSM verisi alınamadı ({mask_tc(tc)}): {e}")
             return []
 
     def get_relatives(self, criteria: str, params: tuple) -> list[Person]:
@@ -227,7 +236,9 @@ class FamilyService(BaseService):
                     params,
                 )
             except QueryError:
-                logging.warning("ADRESSDATA sorgusu başarısız; adresler atlandı")
+                self._log_optional_failure(
+                    "address", "ADRESSDATA sorgusu başarısız; adresler atlandı"
+                )
                 continue
             for r in addr_res:
                 # Aynı TC için en yeni adres ilk sırada; ilk değeri koru.
@@ -236,7 +247,7 @@ class FamilyService(BaseService):
             for chunk in batched(unique_tcs, IN_CHUNK_SIZE, strict=False):
                 gsm_map.update(self._gsm_store.for_tcs(chunk))
         except QueryError:
-            logging.warning("GSMDATA sorgusu başarısız; GSM numaraları atlandı")
+            self._log_optional_failure("gsm", "GSMDATA sorgusu başarısız; GSM numaraları atlandı")
         return addr_map, gsm_map
 
     def _resolve_person(self, row: dict, addr_map: dict, gsm_map: dict) -> Person:
