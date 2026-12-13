@@ -1,5 +1,8 @@
 import asyncio
+import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 from nicegui.client import Client
@@ -7,7 +10,7 @@ from nicegui.elements.label import Label
 from nicegui.elements.page_sticky import PageSticky
 from nicegui.page import page
 
-from src.database import ConfigError
+from src.database import ConfigError, DatabaseProvider
 from src.gui import (
     DATA_SECTIONS,
     DEFAULT_RESULT_LIMIT,
@@ -337,6 +340,31 @@ class TestOld101Merge(GuiTestCase):
         app.destroy()
         self.assertTrue(app._closed)
         self.assertTrue(app.old101_app._closed)
+
+
+class TestAvailabilityFromConfig(unittest.TestCase):
+    def test_only_one_main_section_is_enabled(self):
+        cases = (
+            ("[data101m]\ndatabase = 101m\n", "data101m"),
+            ("[data109m]\ndatabase = 109m\n", "data109m"),
+        )
+        for body, enabled in cases:
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "config.ini"
+                path.write_text(body, encoding="utf-8")
+                with patch.dict(os.environ, {"DATAPROPHET_CONFIG": str(path)}):
+                    DatabaseProvider.closeall()
+                    self.addCleanup(DatabaseProvider.closeall)
+                    availability = _config_availability()
+                self.assertEqual(
+                    availability,
+                    {
+                        "data109m": enabled == "data109m",
+                        "data101m": enabled == "data101m",
+                        "GSMDATA": False,
+                        "ADRESSDATA": False,
+                    },
+                )
 
 
 class TestFriendlyErrors(unittest.TestCase):
