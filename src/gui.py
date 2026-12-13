@@ -1,8 +1,10 @@
+from __future__ import annotations
+
 import logging
 import os
 import re
 from collections.abc import Awaitable, Callable
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 from weakref import WeakSet
 
 from nicegui import app, run, ui
@@ -10,17 +12,22 @@ from nicegui.elements.button import Button
 from nicegui.elements.input import Input
 from nicegui.elements.label import Label
 
-from .database import DatabaseProvider
+from .database import ConfigError, DatabaseProvider, get_ui_port
 from .models import SEARCH_FIELDS_MAP, UNINDEXED_SEARCH_FIELDS
 from .paths import ALLOW_REMOTE_ENV, INDEX_DIR, ensure_index_dir
+from .services.base import QueryError
 from .services.family import FamilyService
 from .services.search import SearchService
 from .utils import cleanup_index, is_valid_tc
+
+if TYPE_CHECKING:
+    from .old101.service import Old101Service
 
 STATUS_READY = "Hazır"
 DEFAULT_RESULT_LIMIT = 500_000
 SEARCH_HINT = "İpucu: Kriter veya satır sınırı alanında Enter ile aramayı başlatın."
 FAMILY_HINT = "İpucu: TC alanında Enter ile soy ağacını çıkarın."
+DATA_SECTIONS = ("data109m", "data101m", "GSMDATA", "ADRESSDATA")
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _LIMIT_STRIP_TRANS = str.maketrans("", "", " \u00a0\u202f")
@@ -35,6 +42,28 @@ def _saved_path(message: str) -> str | None:
     """Kaydedildi mesajından dosya yolunu çıkarır; yoksa None döner."""
     prefix = "Kaydedildi: "
     return message[len(prefix) :] if message.startswith(prefix) else None
+
+
+def _has_section(name: str) -> bool:
+    """Config bölümü ve database değeri varsa True; eksik/bozuk config'de çökmeden False."""
+    try:
+        return DatabaseProvider.has_database(name)
+    except ConfigError:
+        return False
+
+
+def _config_availability() -> dict[str, bool]:
+    """Ana ve opsiyonel veri bölümlerinin config'de tanımlı olup olmadığını döner."""
+    return {name: _has_section(name) for name in DATA_SECTIONS}
+
+
+def _friendly_error(exc: Exception, action: str) -> str:
+    """Kullanıcıya sınıf adı yerine anlaşılır hata metni gösterir."""
+    if isinstance(exc, ConfigError):
+        return f"{action}: yapılandırma hatası; config.ini bölümlerini kontrol edin."
+    if isinstance(exc, QueryError):
+        return f"{action}: veritabanına ulaşılamadı; bağlantı bilgilerini kontrol edin."
+    return f"{action}: {exc.__class__.__name__}"
 
 
 def _public_result(message: str) -> str:
@@ -96,6 +125,7 @@ class BaseApp:
     STATUS = STATUS_READY
     TITLE = ""
     PORT = 8080
+    PORT_KEY = "web_port"
     # Alt sınıf başına değişen uyarı metinleri.
     SEARCH_EMPTY_TITLE = "Eksik kriter"
     SEARCH_EMPTY_MESSAGE = "En az bir arama kriteri girin."
@@ -260,6 +290,8 @@ class BaseApp:
                 f"Uzak erişim için {ALLOW_REMOTE_ENV}=1 gerekli; "
                 "uygulama kimlik doğrulaması içermez."
             )
+        if port is None:
+            port = get_ui_port(self.PORT_KEY, self.PORT)
         ensure_index_dir()
         removed = cleanup_index(INDEX_DIR)
         if removed:
@@ -281,7 +313,7 @@ class BaseApp:
         ui.run(
             root=root,
             host=host,
-            port=port if port is not None else self.PORT,
+            port=port,
             reload=False,
             show=show,
             title=self.TITLE,
@@ -300,29 +332,100 @@ class DataProphetApp(BaseApp):
         *,
         search_service: SearchService | None = None,
         family_service_factory: Callable[[], FamilyService] | None = None,
+        old101_service: Old101Service | None = None,
+        availability: dict[str, bool] | None = None,
         io_runner: IoRunner | None = None,
         dialogs: Dialogs | None = None,
     ):
         super().__init__(io_runner=io_runner, dialogs=dialogs)
         self.search_service = search_service or SearchService()
         self.family_service_factory = family_service_factory or FamilyService
+        self.availability = (
+            dict(availability) if availability is not None else _config_availability()
+        )
+        self.data109m_enabled = self.availability.get("data109m", False)
+        self.old101_enabled = self.availability.get("data101m", False)
+        self.gsm_enabled = self.availability.get("GSMDATA", False)
+        self.address_enabled = self.availability.get("ADRESSDATA", False)
+        self.old101_service = old101_service
+        if self.old101_enabled and self.old101_service is None:
+            from .old101.service import Old101Service
+
+            self.old101_service = Old101Service()
+        self.old101_app: BaseApp | None = None
+        self.dark_mode = None
 
     def build(self) -> None:
         """NiceGUI istemcisi için sayfayı kurar."""
         with ui.column().classes("w-full max-w-4xl mx-auto p-6 gap-4"):
             ui.label("DATAPROPHET").classes("text-3xl font-bold text-green-7")
+            self._build_availability_notice()
 
-            with ui.tabs() as tabs:
-                search_tab = ui.tab("Gelişmiş Arama", icon="search")
-                family_tab = ui.tab("Soy Ağacı Sorgula", icon="account_tree")
+            if self.data109m_enabled or self.old101_enabled:
+                with ui.tabs() as tabs:
+                    search_tab = (
+                        ui.tab("Gelişmiş Arama", icon="search") if self.data109m_enabled else None
+                    )
+                    family_tab = (
+                        ui.tab("Soy Ağacı Sorgula", icon="account_tree")
+                        if self.data109m_enabled
+                        else None
+                    )
+                    old101_tab = ui.tab("101 Veri", icon="storage") if self.old101_enabled else None
 
-            with ui.tab_panels(tabs, value=search_tab).classes("w-full"):
-                with ui.tab_panel(search_tab):
-                    self._build_search_tab()
-                with ui.tab_panel(family_tab):
-                    self._build_family_tab()
+                default_tab = search_tab or old101_tab
+                with ui.tab_panels(tabs, value=default_tab).classes("w-full"):
+                    if search_tab is not None:
+                        with ui.tab_panel(search_tab):
+                            self._build_search_tab()
+                    if family_tab is not None:
+                        with ui.tab_panel(family_tab):
+                            self._build_family_tab()
+                    if old101_tab is not None:
+                        with ui.tab_panel(old101_tab):
+                            self._build_old101_panel()
 
-            self.status_label = ui.label(STATUS_READY).classes("text-caption text-grey-7")
+            self.status_label = ui.label(STATUS_READY).classes("text-caption text-grey-5")
+            self._build_dark_mode()
+
+    def _build_availability_notice(self) -> None:
+        notes = []
+        if not self.data109m_enabled:
+            notes.append("109m bölümü tanımlı değil")
+        if not self.old101_enabled:
+            notes.append("101m bölümü tanımlı değil")
+        if self.data109m_enabled:
+            missing = []
+            if not self.gsm_enabled:
+                missing.append("GSM")
+            if not self.address_enabled:
+                missing.append("adres")
+            if missing:
+                notes.append(f"{'/'.join(missing)} verisi yok (opsiyonel)")
+        elif self.old101_enabled and not self.gsm_enabled:
+            notes.append("GSM verisi yok (opsiyonel)")
+        if not notes:
+            return
+        if not self.data109m_enabled and not self.old101_enabled:
+            notes.append("config.ini içinde veri bölümü yok")
+        ui.label("Veri durumu: " + " • ".join(notes)).classes("text-caption text-orange-8")
+
+    def _build_dark_mode(self) -> None:
+        self.dark_mode = ui.dark_mode(value=False)
+        with ui.page_sticky(position="bottom-right", x_offset=18, y_offset=18):
+            ui.button(icon="dark_mode", on_click=self.dark_mode.toggle).props(
+                "round unelevated color=primary"
+            ).tooltip("Koyu tema")
+
+    def _build_old101_panel(self) -> None:
+        from .old101.ui import Old101App
+
+        self.old101_app = Old101App(
+            service=self.old101_service,
+            io_runner=self._io_runner,
+            dialogs=self._dialogs,
+        )
+        self.old101_app.build()
 
     def _build_search_tab(self) -> None:
         with ui.grid(columns=2).classes("w-full gap-4"):
@@ -339,7 +442,7 @@ class DataProphetApp(BaseApp):
                 "ARAMAYI BAŞLAT", on_click=self._on_search_click, icon="search"
             )
 
-        ui.label(SEARCH_HINT).classes("text-caption text-grey-7")
+        ui.label(SEARCH_HINT).classes("text-caption text-grey-5")
 
     def _build_family_tab(self) -> None:
         with ui.column().classes("w-full items-center gap-4"):
@@ -348,7 +451,11 @@ class DataProphetApp(BaseApp):
             self.family_button = ui.button(
                 "SOY AĞACINI ÇIKAR", on_click=self._on_family_click, icon="account_tree"
             )
-        ui.label(FAMILY_HINT).classes("text-caption text-grey-7")
+        ui.label(FAMILY_HINT).classes("text-caption text-grey-5")
+        if not (self.gsm_enabled and self.address_enabled):
+            ui.label("GSM/adres verisi tanımlı değil; bu alanlar boş bırakılır.").classes(
+                "text-caption text-orange-8"
+            )
 
     def _collect_criteria(self) -> dict[str, str]:
         return {
@@ -390,7 +497,7 @@ class DataProphetApp(BaseApp):
             self._notify("info", "Tamamlandı", msg)
         except Exception as exc:
             logging.exception("Arama hatası")
-            self._notify("error", "Hata", f"Arama hatası: {exc.__class__.__name__}")
+            self._notify("error", "Hata", _friendly_error(exc, "Arama"))
         finally:
             self._finish_job()
 
@@ -400,15 +507,22 @@ class DataProphetApp(BaseApp):
             self._notify("info", "Sonuç", _public_result(result))
         except Exception as exc:
             logging.exception("Soy ağacı hatası")
-            self._notify("error", "Hata", f"Soy ağacı hatası: {exc.__class__.__name__}")
+            self._notify("error", "Hata", _friendly_error(exc, "Soy ağacı"))
         finally:
             self._finish_job()
+
+    def destroy(self) -> None:
+        super().destroy()
+        if self.old101_app is not None:
+            self.old101_app.destroy()
 
     def _new_client_app(self) -> DataProphetApp:
         """Her tarayıcı istemcisi için ayrı kontrolör üretir."""
         return DataProphetApp(
             search_service=self.search_service,
             family_service_factory=self.family_service_factory,
+            old101_service=self.old101_service,
+            availability=self.availability,
             io_runner=self._io_runner,
             dialogs=self._dialogs,
         )

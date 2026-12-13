@@ -17,7 +17,7 @@ def _db_up() -> bool:
     from src.database import DatabaseProvider
 
     try:
-        conn = DatabaseProvider.get_connection("FULLDATA")
+        conn = DatabaseProvider.get_connection("data109m")
     except Exception:
         return False
     if not conn:

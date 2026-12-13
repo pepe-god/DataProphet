@@ -1,6 +1,6 @@
 # DataProphet
 
-Tarayıcıda çalışan kişisel kayıt uygulaması. MariaDB/MySQL'deki kişi, adres/GSM ve aile ağacı verilerini sorgular, sonuçları CSV olarak dışa aktarır.
+Tarayıcıda çalışan kişisel kayıt uygulaması. MariaDB/MySQL'deki kişi, adres/GSM ve aile ağacı verilerini sorgular, sonuçları CSV olarak dışa aktarır. 101m özellikleri aynı uygulamada opsiyonel bir sekme olarak yer alır.
 
 ## Kurulum
 
@@ -8,18 +8,18 @@ Gereksinimler: Python 3.15 (`uv` ile), güncel bir tarayıcı ve MariaDB/MySQL'e
 
 ```bash
 uv sync
-cp src/config.ini.example src/config.ini
+cp config.ini.example config.ini
 ```
 
-`src/config.ini` içindeki `user` ve `password` alanlarını veritabanı bilgilerinle doldur. Dosyayı yalnızca senin okuyabileceğine ayarla:
+`config.ini` içindeki `user` ve `password` alanlarını veritabanı bilgilerinle doldur. Dosyayı yalnızca senin okuyabileceğine ayarla:
 
 ```bash
-chmod 600 src/config.ini
+chmod 600 config.ini
 ```
 
-Kurulu pakette `config.ini` çalışma dizininde aranır; farklı bir yol için `DATAPROPHET_CONFIG` kullan. Örnek yapılandırma beş bölümden oluşur: `DATABASE` ve `FULLDATA` `109m`, `GSMDATA` `140gsm`, `ADRESSDATA` `adresv2`, `OLD101` `101m` veritabanlarını kullanır. Tüm bölümler aynı sunucu ve portu gösterebilir.
+Kurulu pakette `config.ini` çalışma dizininde aranır; farklı bir yol için `DATAPROPHET_CONFIG` kullan. Örnek yapılandırma beş bölümden oluşur: `[UI]` web portu (`web_port`), `data109m` `109m`, `data101m` opsiyonel `101m`, `GSMDATA` `140gsm`, `ADRESSDATA` `adresv2`. Bölüm adları yalnız takma addır; `database` değerleri gerçek veritabanı adlarıdır. Tüm bölümler aynı sunucu ve portu gösterebilir. Eski config'lerde `[FULLDATA]` → `[data109m]`, `[OLD101]`/`[DATABASE]` → `[data101m]` olarak yeniden adlandırılmalıdır; `database` değerleri aynı kalır.
 
-Uygulama MariaDB/MySQL erişimi gerektirir; `src/config.ini` içindeki host, port ve veritabanı bilgilerini kendi sunucunuza göre ayarlayın.
+Uygulama MariaDB/MySQL erişimi gerektirir; `config.ini` içindeki host, port ve veritabanı bilgilerini kendi sunucunuza göre ayarlayın.
 
 ## Çalıştırma
 
@@ -27,21 +27,48 @@ Uygulama MariaDB/MySQL erişimi gerektirir; `src/config.ini` içindeki host, por
 uv run data
 ```
 
-Tarayıcı açılmazsa `http://localhost:8080` adresine git.
+Tarayıcı açılmazsa `http://localhost:8080` adresine git. Port `config.ini` içindeki `[UI]` bölümünden değiştirilir (`web_port`).
 
-101 uygulaması ayrı bir programdır:
+## 101 (opsiyonel)
+
+101 aramaları ve soy ağacı ana uygulamanın "101 Veri" sekmesindedir. Sekme, `config.ini`
+içinde `[data101m]` bölümü varsa görünür; bölüm yoksa gizlenir. 101m veritabanı yoksa bu
+bölümü kaldırın; uygulama `109m` ile çalışmaya devam eder. 101m veritabanı varsa bağlantı
+bilgileri `[data101m]` altında verilir.
+
+## Derlenmiş sürüm (Python gerekmez)
+
+Son kullanıcıya Python kurmadan vermek için:
 
 ```bash
-uv run old101
+uv sync
+uv run python dev/build_exe.py
 ```
 
-Tarayıcı: `http://localhost:8081`.
+Çıktı `dist/DataProphet/` klasörüdür: `DataProphet` çalıştırılabilir dosyası (Windows'ta
+`DataProphet.exe`), yanında `config.ini` şablonu ve ilk çalıştırmada oluşan `index/`.
+`config.ini` dosyasını doldurup `DataProphet`'i çalıştırın; tarayıcı `http://127.0.0.1:8080`
+adresinde açılır. Bu klasörü kopyalayarak dağıtabilirsiniz; alıcıda Python veya `uv`
+gerekmez, yalnızca veritabanına erişim gerekir. `config.ini` çalıştırılabilir dosyanın
+yanında aranır; farklı yol için `DATAPROPHET_CONFIG` kullanın.
+
+Komut Linux, macOS ve Windows'ta aynıdır. PyInstaller çapraz derleme yapmaz; her hedef
+işletim sistemi için o işletim sisteminde çalıştırın. Çıktı, derlendiği makinenin
+mimarisiyle aynıdır (arm64 ve x86_64 için ayrı derleme gerekir). Linux paketi hedef
+makinenin glibc sürümüne bağlıdır; eski dağıtımlar için eski bir Linux'ta derleyin. macOS'ta
+dağıtılan ikili dosyalar imzasızsa Gatekeeper uyarı verebilir (imzalama/notarization
+ayrıca gerekir); çıktı `.app` değil, terminalden çalıştırılan bir ikilidir. 101 sekmesi,
+config'de `[data101m]` tanımlıysa derlenmiş sürümde de bulunur.
+
+GitHub Actions ile üç platformu birlikte üretmek için `.github/workflows/build.yml`
+manuel (`workflow_dispatch`) veya `v*` etiketiyle çalıştırılabilir; çıktılar iş akışı
+artifact'ları olarak indirilir.
 
 ## Arama
 
 1. "Gelişmiş Arama" sekmesinde en az bir kriter gir. "Satır sınırı" varsayılan olarak `500.000`'dir.
 2. "ARAMAYI BAŞLAT"a bas.
-3. Bildirimdeki `Dosya:` satırından sonucu bul (`search_<zaman>_<mikrosaniye>.csv`; 101 uygulamasında saniye çözünürlüğü vardır); kayıt sayısı ve süre de bildirimde yer alır.
+3. Bildirimdeki `Dosya:` satırından sonucu bul (`search_<zaman>_<mikrosaniye>.csv`; 101 sekmesinde saniye çözünürlüğü vardır); kayıt sayısı ve süre de bildirimde yer alır.
 
 `%` içeren kriter, indekssiz bir alan (GSM, Doğum Yeri, Memleket Köyü) veya sınırsız arama tüm tabloyu tarayabilir (108M satır). Sınırsız arama için "Satır sınırı" alanını boş bırak veya `sınırsız` yaz; onay istenir. Sonuç çok büyük olabilir ve yüzlerce MB CSV üretebilir; bildirimdeki onayı oku.
 
@@ -53,7 +80,7 @@ Sonuçlar kaynak ağacında proje kökündeki, kurulu pakette çalışma dizinin
 - `<AD>_<SOYAD>.csv` — aile ağacı
 - `*.meta.txt` — arama sonuçlarının yanına yazılan bilgi dosyaları (tarih, maskeli kriter, kayıt sayısı ve süre)
 
-101 uygulamasının arama çıktısı da aynı biçimde `.meta.txt` alır; arama kriterleri TC dahil maskelenerek yazılır. 101 arama CSV'sinde ayrı kriter/sayı satırları bulunmaz; bu bilgiler `.meta.txt` içindedir.
+101 sekmesinin arama çıktısı da aynı biçimde `.meta.txt` alır; arama kriterleri TC dahil maskelenerek yazılır. 101 arama CSV'sinde ayrı kriter/sayı satırları bulunmaz; bu bilgiler `.meta.txt` içindedir.
 
 ## Çıktıların temizlenmesi
 

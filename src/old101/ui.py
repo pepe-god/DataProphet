@@ -19,18 +19,16 @@ from .service import SEARCH_FIELDS, Old101Service
 def _error_label(exc: Exception) -> str:
     """Bilinen veritabanı/config hatalarını sınıf adı yerine anlaşılır gösterir."""
     if isinstance(exc, QueryError):
-        return "Veritabanı hatası"
+        return "Veritabanına ulaşılamadı; bağlantıyı kontrol edin."
     if isinstance(exc, ConfigError):
-        return "Yapılandırma hatası"
+        return "Yapılandırma hatası; config.ini'yi kontrol edin."
     return exc.__class__.__name__
 
 
 class Old101App(BaseApp):
-    """101m arama ve soy ağacı arayüzü."""
+    """Ana uygulamaya gömülen 101m arama ve soy ağacı paneli."""
 
     STATUS = STATUS_READY
-    TITLE = "101 Veri Yönetim Sistemi"
-    PORT = 8081
     SEARCH_EMPTY_TITLE = "Uyarı"
     SEARCH_EMPTY_MESSAGE = "Lütfen en az bir arama kriteri girin."
     FAMILY_INVALID_TITLE = "Uyarı"
@@ -57,7 +55,7 @@ class Old101App(BaseApp):
                     self._build_family_tab()
                 with ui.tab_panel(search_tab):
                     self._build_search_tab()
-            self.status_label = ui.label(STATUS_READY).classes("text-caption text-grey-7")
+            self.status_label = ui.label(STATUS_READY).classes("text-caption text-grey-5")
 
     def _build_family_tab(self) -> None:
         with ui.column().classes("w-full items-center gap-4"):
@@ -133,7 +131,3 @@ class Old101App(BaseApp):
     def _new_client_app(self) -> Old101App:
         """Her tarayıcı istemcisi için ayrı kontrolör üretir."""
         return Old101App(service=self.service, io_runner=self._io_runner, dialogs=self._dialogs)
-
-
-def main() -> None:
-    Old101App().run()

@@ -42,6 +42,24 @@ def _db_params(config, section: str) -> dict:
     return coerce_ints(values, section, ConfigError)
 
 
+def get_ui_port(key: str, default: int) -> int:
+    """[UI] bölümünden web arayüzü portunu okur; tanımsızsa varsayılanı döndürür."""
+    path = _config_path()
+    if not os.path.isfile(path):
+        return default
+    config = _load_config(path)
+    if "UI" not in config:
+        return default
+    raw = config.get("UI", key, fallback=str(default)).strip()
+    try:
+        port = int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"UI portu geçersiz ({key}={raw!r})") from exc
+    if not 1 <= port <= 65535:
+        raise ConfigError(f"UI portu 1-65535 aralığında olmalı ({key}={port})")
+    return port
+
+
 def _close_pool(pool: object) -> None:
     """mysql-connector havuzu `closeall()` sunmaz; çağrılabilir closer kullanılır."""
     closer = getattr(pool, "closeall", None)
@@ -84,6 +102,12 @@ class DatabaseProvider:
     def has_section(cls, section: str) -> bool:
         config, _ = cls._get_config()
         return section in config
+
+    @classmethod
+    def has_database(cls, section: str) -> bool:
+        """Bölüm var ve `database` değeri doluysa True döner."""
+        config, _ = cls._get_config()
+        return section in config and bool(config.get(section, "database", fallback="").strip())
 
     @classmethod
     def get_pool(cls, section: str) -> mysql.connector.pooling.MySQLConnectionPool:

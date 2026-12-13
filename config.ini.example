@@ -9,13 +9,16 @@ charset = utf8mb4
 connect_timeout = 10
 read_timeout = 600
 
-[DATABASE]
+[UI]
+# Web arayüzü portu; veritabanı portu [DEFAULT] altındaki port'tur.
+web_port = 8080
+
+[data109m]
+# Ana 109m veritabanı.
 database = 109m
 
-[FULLDATA]
-database = 109m
-
-[OLD101]
+[data101m]
+# Opsiyonel 101m veritabanı; yoksa bu bölümü kaldırın (101 sekmesi gizlenir).
 database = 101m
 
 [GSMDATA]

@@ -1,5 +1,1 @@
-"""101m için NiceGUI uygulaması (esnek, sade veri yolu)."""
-
-from .ui import main
-
-__all__ = ["main"]
+"""101m arama ve soy ağacı bileşenleri; ana uygulamaya gömülür."""

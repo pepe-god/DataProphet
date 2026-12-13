@@ -20,7 +20,7 @@ def _raise_query_error(
     """Sorgu hatasını loglar ve `QueryError` olarak yeniden fırlatır."""
     prefix = f"[{section}] " if section else ""
     if level is None:
-        level = logging.ERROR if section == "FULLDATA" else logging.WARNING
+        level = logging.ERROR if section == "data109m" else logging.WARNING
     logging.log(level, f"{prefix}Sorgu hatası: {exc}\nSorgu: {query}")
     raise QueryError(f"{prefix}sorgu hatası: {exc}\nSorgu: {query}") from exc
 

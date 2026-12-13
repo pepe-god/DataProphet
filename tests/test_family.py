@@ -47,15 +47,18 @@ class _FakeFamily(FamilyService):
         self.full_rows = []
         self.full_queue = []
         self.address_rows = []
+        self.address_error = None
         self.gsm_rows = []
         self.gsm_error = None
         self.calls = []
 
     def execute_query(self, section, query, params=()):
         self.calls.append((section, query, params))
-        if section == "FULLDATA" and self.full_error is not None:
+        if section == "data109m" and self.full_error is not None:
             raise self.full_error
         if section == "ADRESSDATA":
+            if self.address_error is not None:
+                raise self.address_error
             return list(self.address_rows)
         if section == "GSMDATA":
             if self.gsm_error is not None:
@@ -86,7 +89,7 @@ class TestGetFullPerson(unittest.TestCase):
 
     def test_fulldata_error_raises_without_address_query(self):
         service = _FakeFamily()
-        service.full_error = QueryError("[FULLDATA] bağlantı kurulamadı: havuz yok")
+        service.full_error = QueryError("[data109m] bağlantı kurulamadı: havuz yok")
         with self.assertRaises(QueryError):
             service.get_full_person(TC_MAIN)
         self.assertEqual(service.section_calls("ADRESSDATA"), [])
@@ -110,7 +113,7 @@ class TestGetFullPerson(unittest.TestCase):
         self.assertEqual(person.GUNCELADRES, "Atatürk Mah. 5. Sokak No: 12 Daire: 3")
         self.assertEqual(person.GSM_LIST, ["5551112233"])
         self.assertIs(service._person_cache[TC_MAIN], person)
-        query, params = service.section_calls("FULLDATA")[0][1:]
+        query, params = service.section_calls("data109m")[0][1:]
         self.assertIn("FROM `109m` WHERE TC = %s", query)
         self.assertEqual(params, (TC_MAIN,))
         self.assertEqual(service.section_calls("ADRESSDATA")[0][2], (TC_MAIN,))
@@ -148,6 +151,30 @@ class TestGetFullPerson(unittest.TestCase):
         person = service.get_full_person(TC_MAIN)
         self.assertEqual(person.GUNCELADRES, "")
         self.assertEqual(person.GSM_LIST, [])
+
+    def test_address_lookup_error_is_logged_and_yields_empty(self):
+        service = _FakeFamily()
+        service.full_rows = [_row(TC_MAIN)]
+        service.address_error = QueryError("adres tablosu yok")
+
+        with self.assertLogs(level="WARNING") as logs:
+            person = service.get_full_person(TC_MAIN)
+
+        self.assertEqual(person.GUNCELADRES, "")
+        self.assertIn("Adres verisi alınamadı", logs.output[0])
+        self.assertIn("123*****01", logs.output[0])
+
+    def test_batch_address_error_keeps_gsm_and_empty_addresses(self):
+        service = _FakeFamily()
+        service.address_error = QueryError("adres tablosu yok")
+        service.gsm_rows = [{"TC": TC_MAIN, "GSM": "5551112233"}]
+
+        with self.assertLogs(level="WARNING") as logs:
+            addr_map, gsm_map = service._batch_fetch_details([TC_MAIN])
+
+        self.assertEqual(addr_map, {})
+        self.assertEqual(gsm_map[TC_MAIN], ["5551112233"])
+        self.assertIn("ADRESSDATA sorgusu başarısız", logs.output[0])
 
     def test_gsm_lookup_error_is_logged_and_yields_empty_list(self):
         service = _FakeFamily()
@@ -203,8 +230,8 @@ class TestGetRelatives(unittest.TestCase):
         service = _FakeFamily()
         service.full_rows = [_row(TC_MAIN)]
         service.get_relatives("ANNETC = %s AND BABATC = %s", (TC_MOTHER, TC_FATHER))
-        section, query, params = service.section_calls("FULLDATA")[0]
-        self.assertEqual(section, "FULLDATA")
+        section, query, params = service.section_calls("data109m")[0]
+        self.assertEqual(section, "data109m")
         self.assertEqual(query, f"{PERSON_SELECT} WHERE ANNETC = %s AND BABATC = %s")
         self.assertEqual(params, (TC_MOTHER, TC_FATHER))
 
@@ -273,7 +300,7 @@ class TestFetchAncestors(unittest.TestCase):
         service = _FakeFamily()
         main = Person(TC=TC_MAIN, ANNETC="ABC", BABATC="")
         self.assertEqual(service._fetch_ancestors(main), [])
-        self.assertEqual(service.section_calls("FULLDATA"), [])
+        self.assertEqual(service.section_calls("data109m"), [])
 
     def test_invalid_parent_tc_is_skipped(self):
         service = _FakeFamily()
@@ -284,7 +311,7 @@ class TestFetchAncestors(unittest.TestCase):
 
         self.assertEqual([label for label, _ in entries], ["Baba"])
         self.assertEqual(entries[0][1].AD, "BABA")
-        self.assertEqual(service.section_calls("FULLDATA")[0][2], (TC_FATHER,))
+        self.assertEqual(service.section_calls("data109m")[0][2], (TC_FATHER,))
 
     def test_mother_father_and_grandparent_labels(self):
         service = _FakeFamily()
@@ -343,7 +370,7 @@ class TestFetchAncestors(unittest.TestCase):
 
         service._fetch_ancestors(main)
 
-        full_calls = service.section_calls("FULLDATA")
+        full_calls = service.section_calls("data109m")
         self.assertEqual(len(full_calls), 2)
         self.assertEqual(full_calls[0][1], f"{PERSON_SELECT} WHERE TC IN (%s,%s)")
         self.assertEqual(full_calls[0][2], (TC_MOTHER, TC_FATHER))
@@ -383,7 +410,7 @@ class TestFetchAncestors(unittest.TestCase):
             [label for label, _ in entries],
             ["Anne", "Anneanne(Anne)", "Dede(Anne)", "Baba", "Babaanne(Baba)", "Dede(Baba)"],
         )
-        full_calls = service.section_calls("FULLDATA")
+        full_calls = service.section_calls("data109m")
         self.assertEqual([c[2] for c in full_calls], [(TC_MOTHER,), (TC_GM, TC_GF)])
 
     def test_valid_grandparent_absent_from_person_map_is_skipped(self):
@@ -397,7 +424,7 @@ class TestFetchAncestors(unittest.TestCase):
         entries = service._fetch_ancestors(main)
 
         self.assertEqual([label for label, _ in entries], ["Anne"])
-        self.assertEqual(service.section_calls("FULLDATA")[1][2], (TC_GM,))
+        self.assertEqual(service.section_calls("data109m")[1][2], (TC_GM,))
 
     def test_invalid_grandparent_tcs_are_not_queried(self):
         service = _FakeFamily()
@@ -407,7 +434,7 @@ class TestFetchAncestors(unittest.TestCase):
         entries = service._fetch_ancestors(main)
 
         self.assertEqual([label for label, _ in entries], ["Anne"])
-        self.assertEqual(len(service.section_calls("FULLDATA")), 1)
+        self.assertEqual(len(service.section_calls("data109m")), 1)
 
 
 class TestGetChildrenByParents(unittest.TestCase):
@@ -433,7 +460,7 @@ class TestGetChildrenByParents(unittest.TestCase):
                 TC_FATHER: [TC_GC, TC_NEPHEW],
             },
         )
-        query, params = service.section_calls("FULLDATA")[0][1:]
+        query, params = service.section_calls("data109m")[0][1:]
         self.assertIn("ANNETC IN (%s,%s) OR BABATC IN (%s,%s)", query)
         self.assertEqual(params, (TC_MOTHER, TC_FATHER, TC_MOTHER, TC_FATHER))
 
@@ -442,7 +469,7 @@ class TestGetChildrenByParents(unittest.TestCase):
         parents = [f"2{i:010d}" for i in range(IN_CHUNK_SIZE + 3)]
         grouped = service._get_children_by_parents([*parents, parents[0]])
         self.assertEqual(grouped, {})
-        params = [call[2] for call in service.section_calls("FULLDATA")]
+        params = [call[2] for call in service.section_calls("data109m")]
         self.assertEqual([len(values) for values in params], [IN_CHUNK_SIZE * 2, 6])
 
     def test_child_is_not_duplicated_across_chunks(self):

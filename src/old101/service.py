@@ -5,7 +5,6 @@ from datetime import datetime
 from itertools import batched, chain
 from pathlib import Path
 
-from ..database import DatabaseProvider
 from ..paths import INDEX_DIR, ensure_index_dir
 from ..services.base import (
     IN_CHUNK_SIZE,
@@ -78,7 +77,7 @@ class Old101Service(BaseService):
 
     @property
     def _main_section(self) -> str:
-        return "OLD101" if DatabaseProvider.has_section("OLD101") else "DATABASE"
+        return "data101m"
 
     def _person(self, tc: str) -> dict | None:
         rows = self.execute_query(

@@ -17,7 +17,6 @@ dependencies = [
 
 [project.scripts]
 data = "src.main:main"
-old101 = "src.old101:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src"]

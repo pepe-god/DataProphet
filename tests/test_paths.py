@@ -1,6 +1,7 @@
 import importlib
 import os
 import stat
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,11 +11,11 @@ from src import paths
 
 
 class TestPathConstants(unittest.TestCase):
-    def test_default_config_path_points_to_packaged_config(self):
+    def test_default_config_path_points_to_project_root(self):
         from src.database import _config_path
 
         self.assertEqual(paths.CONFIG_PATH.name, "config.ini")
-        self.assertEqual(paths.CONFIG_PATH.parent, paths.PACKAGE_DIR)
+        self.assertEqual(paths.CONFIG_PATH.parent, paths.PROJECT_ROOT)
         self.assertEqual(paths.INDEX_DIR.name, "index")
         with mock.patch.dict(os.environ):
             os.environ.pop("DATAPROPHET_CONFIG", None)
@@ -23,6 +24,21 @@ class TestPathConstants(unittest.TestCase):
     def test_package_dir_is_absolute(self):
         self.assertTrue(paths.PACKAGE_DIR.is_absolute())
         self.assertTrue(paths.PROJECT_ROOT.is_absolute())
+
+    def test_frozen_layout_uses_executable_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "DataProphet"
+            try:
+                with (
+                    mock.patch.object(sys, "frozen", True, create=True),
+                    mock.patch.object(sys, "executable", str(exe)),
+                ):
+                    reloaded = importlib.reload(paths)
+                self.assertTrue(reloaded._FROZEN)
+                self.assertEqual(reloaded.CONFIG_PATH, exe.parent / "config.ini")
+                self.assertEqual(reloaded.INDEX_DIR, exe.parent / "index")
+            finally:
+                importlib.reload(paths)
 
     def test_installed_layout_uses_cwd(self):
         with tempfile.TemporaryDirectory() as tmp:

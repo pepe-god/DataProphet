@@ -25,16 +25,20 @@ class FamilyService(BaseService):
         if tc in self._person_cache:
             return self._person_cache[tc]
 
-        res = self.execute_query("FULLDATA", f"{PERSON_SELECT} WHERE TC = %s", (tc,))
+        res = self.execute_query("data109m", f"{PERSON_SELECT} WHERE TC = %s", (tc,))
         if not res:
             return None
         row = res[0]
 
-        addr_res = self.execute_query(
-            "ADRESSDATA",
-            "SELECT GUNCELADRES FROM adresv2 WHERE TC = %s ORDER BY ID DESC LIMIT 1",
-            (tc,),
-        )
+        addr_res = []
+        try:
+            addr_res = self.execute_query(
+                "ADRESSDATA",
+                "SELECT GUNCELADRES FROM adresv2 WHERE TC = %s ORDER BY ID DESC LIMIT 1",
+                (tc,),
+            )
+        except QueryError as e:
+            logging.warning(f"Adres verisi alınamadı ({mask_tc(tc)}): {e}")
         address = addr_res[0]["GUNCELADRES"] if addr_res else ""
         return self._materialize_one(row, address, self._fetch_gsm_numbers(tc))
 
@@ -47,7 +51,7 @@ class FamilyService(BaseService):
 
     def get_relatives(self, criteria: str, params: tuple) -> list[Person]:
         res = self.execute_query(
-            "FULLDATA",
+            "data109m",
             f"{PERSON_SELECT} WHERE {criteria}",
             params,
         )
@@ -92,7 +96,7 @@ class FamilyService(BaseService):
         parent_ids = list(dict.fromkeys(tc for tc, _ in parent_tcs))
         ph, ph_params = in_clause(parent_ids)
         parent_rows = self.execute_query(
-            "FULLDATA",
+            "data109m",
             f"{PERSON_SELECT} WHERE TC IN ({ph})",
             ph_params,
         )
@@ -112,7 +116,7 @@ class FamilyService(BaseService):
             ph2, ph2_params = in_clause(grandparent_ids)
             rows.extend(
                 self.execute_query(
-                    "FULLDATA",
+                    "data109m",
                     f"{PERSON_SELECT} WHERE TC IN ({ph2})",
                     ph2_params,
                 )
@@ -193,7 +197,7 @@ class FamilyService(BaseService):
         for chunk in batched(unique_tcs, IN_CHUNK_SIZE, strict=False):
             placeholders, params = in_clause(chunk)
             res = self.execute_query(
-                "FULLDATA",
+                "data109m",
                 f"{PERSON_SELECT} WHERE ANNETC IN ({placeholders}) OR BABATC IN ({placeholders})",
                 params * 2,
             )
@@ -215,12 +219,16 @@ class FamilyService(BaseService):
         unique_tcs = list(dict.fromkeys(tcs))
         for chunk in batched(unique_tcs, IN_CHUNK_SIZE, strict=False):
             placeholders, params = in_clause(chunk)
-            addr_res = self.execute_query(
-                "ADRESSDATA",
-                f"SELECT TC, GUNCELADRES FROM adresv2 WHERE TC IN ({placeholders}) "
-                "ORDER BY TC, ID DESC",
-                params,
-            )
+            try:
+                addr_res = self.execute_query(
+                    "ADRESSDATA",
+                    f"SELECT TC, GUNCELADRES FROM adresv2 WHERE TC IN ({placeholders}) "
+                    "ORDER BY TC, ID DESC",
+                    params,
+                )
+            except QueryError:
+                logging.warning("ADRESSDATA sorgusu başarısız; adresler atlandı")
+                continue
             for r in addr_res:
                 # Aynı TC için en yeni adres ilk sırada; ilk değeri koru.
                 addr_map.setdefault(str(r["TC"]), r["GUNCELADRES"])

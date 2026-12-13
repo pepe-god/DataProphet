@@ -4,17 +4,23 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from nicegui.client import Client
 from nicegui.elements.label import Label
+from nicegui.elements.page_sticky import PageSticky
 from nicegui.page import page
 
+from src.database import ConfigError
 from src.gui import (
+    DATA_SECTIONS,
     DEFAULT_RESULT_LIMIT,
     FAMILY_HINT,
     SEARCH_HINT,
     STATUS_READY,
     BrowserDialogs,
     DataProphetApp,
+    _config_availability,
+    _has_section,
 )
 from src.models import SEARCH_FIELDS_MAP
+from src.old101.service import SEARCH_FIELDS as DATA101M_SEARCH_FIELDS
 from src.paths import INDEX_DIR
 from src.services.base import QueryError
 
@@ -93,15 +99,50 @@ class GatedIo:
 
 
 class GuiTestCase(unittest.IsolatedAsyncioTestCase):
-    def make_app(self, *, answers=(), search=None, family=None, io_runner=inline_io):
+    def setUp(self):
+        availability = {
+            "data109m": True,
+            "data101m": False,
+            "GSMDATA": True,
+            "ADRESSDATA": True,
+        }
+        patcher = patch("src.gui._config_availability", return_value=availability)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def make_app(
+        self,
+        *,
+        answers=(),
+        search=None,
+        family=None,
+        io_runner=inline_io,
+        data109m=True,
+        old101=False,
+        gsm=True,
+        address=True,
+        old101_service=None,
+    ):
         self.dialogs = FakeDialogs(*answers)
         self.search_service = search or Mock(search=Mock(return_value=("/tmp/out.csv", 3, 1.5)))
         self.family_service = family or Mock(
             generate_tree=Mock(return_value="Kaydedildi: /tmp/a.csv")
         )
+        old101_service = old101_service or Mock(
+            search=Mock(return_value=("/tmp/o.csv", 3, 1.5)),
+            family_tree=Mock(return_value=("Kaydedildi: /tmp/o.csv", 2)),
+        )
+        self.old101_service = old101_service
         app = DataProphetApp(
             search_service=self.search_service,
             family_service_factory=lambda: self.family_service,
+            old101_service=old101_service,
+            availability={
+                "data109m": data109m,
+                "data101m": old101,
+                "GSMDATA": gsm,
+                "ADRESSDATA": address,
+            },
             io_runner=io_runner,
             dialogs=self.dialogs,
         )
@@ -178,6 +219,139 @@ class TestGuiBuild(GuiTestCase):
         ]
         self.assertIn(SEARCH_HINT, labels)
         self.assertIn(FAMILY_HINT, labels)
+
+
+class TestAvailabilityUi(GuiTestCase):
+    def _labels(self, app):
+        return [
+            element.text
+            for element in app.dark_mode.client.elements.values()
+            if isinstance(element, Label)
+        ]
+
+    async def test_only_101m_builds_101_panel_without_main_tabs(self):
+        app = self.make_app(data109m=False, old101=True, gsm=False, address=False)
+        self.assertEqual(app.search_entries, {})
+        self.assertIsNone(app.family_entry)
+        self.assertIsNone(app.limit_entry)
+        self.assertIsNotNone(app.old101_app)
+        labels = self._labels(app)
+        self.assertTrue(any("109m bölümü tanımlı değil" in text for text in labels))
+        self.assertTrue(any("GSM verisi yok" in text for text in labels))
+
+    async def test_only_109m_hides_101_and_keeps_main_tabs(self):
+        app = self.make_app()
+        self.assertIsNone(app.old101_app)
+        self.assertTrue(app.search_entries)
+        self.assertIsNotNone(app.family_entry)
+        labels = self._labels(app)
+        self.assertTrue(any("101m bölümü tanımlı değil" in text for text in labels))
+
+    async def test_no_main_sections_shows_configuration_notice(self):
+        app = self.make_app(data109m=False, old101=False)
+        self.assertEqual(app.search_entries, {})
+        self.assertIsNone(app.old101_app)
+        labels = self._labels(app)
+        self.assertTrue(any("config.ini içinde veri bölümü yok" in text for text in labels))
+
+    async def test_optional_gsm_address_note_in_family_tab(self):
+        app = self.make_app(gsm=False, address=False)
+        labels = self._labels(app)
+        self.assertIn("GSM/adres verisi tanımlı değil; bu alanlar boş bırakılır.", labels)
+
+    async def test_dark_mode_toggle_is_bottom_right(self):
+        app = self.make_app()
+        self.assertIsNotNone(app.dark_mode)
+        self.assertFalse(app.dark_mode.value)
+        app.dark_mode.toggle()
+        self.assertTrue(app.dark_mode.value)
+        stickies = [
+            element
+            for element in app.dark_mode.client.elements.values()
+            if isinstance(element, PageSticky)
+        ]
+        self.assertTrue(
+            any(element._props.get("position") == "bottom-right" for element in stickies)
+        )
+
+
+class TestOld101Merge(GuiTestCase):
+    async def test_tab_is_hidden_without_old101_config(self):
+        app = self.make_app()
+        self.assertFalse(app.old101_enabled)
+        self.assertIsNone(app.old101_app)
+
+    async def test_tab_builds_with_shared_service(self):
+        service = Mock(
+            search=Mock(return_value=("/tmp/o.csv", 3, 1.5)),
+            family_tree=Mock(return_value=("Kaydedildi: /tmp/o.csv", 2)),
+        )
+        app = self.make_app(old101=True, old101_service=service)
+        self.assertTrue(app.old101_enabled)
+        self.assertIsNotNone(app.old101_app)
+        self.assertIs(app.old101_app.service, service)
+        self.assertEqual(set(app.old101_app.search_entries), set(DATA101M_SEARCH_FIELDS))
+        self.assertEqual(set(app.search_entries), set(SEARCH_FIELDS_MAP.values()))
+
+    async def test_enabled_without_injected_service_creates_default(self):
+        with patch("src.old101.service.Old101Service") as service_cls:
+            app = DataProphetApp(
+                availability={
+                    "data109m": True,
+                    "data101m": True,
+                    "GSMDATA": True,
+                    "ADRESSDATA": True,
+                }
+            )
+        service_cls.assert_called_once_with()
+        self.assertIs(app.old101_service, service_cls.return_value)
+
+    async def test_embedded_panel_actions_use_101_service(self):
+        service = Mock(
+            search=Mock(return_value=("/tmp/o.csv", 3, 1.5)),
+            family_tree=Mock(return_value=("Kaydedildi: /tmp/o.csv", 2)),
+        )
+        app = self.make_app(old101=True, old101_service=service)
+        panel = app.old101_app
+        panel.search_entries["Adı"].value = "Ali"
+        await panel._on_search_click()
+        panel.family_entry.value = VALID_TC
+        await panel._on_family_click()
+        service.search.assert_called_once_with({"Adı": "Ali"}, limit=DEFAULT_RESULT_LIMIT)
+        service.family_tree.assert_called_once_with(VALID_TC)
+        self.assertEqual([message[0] for message in self.dialogs.messages], ["info", "info"])
+
+    async def test_new_client_reuses_panel_service_and_flag(self):
+        app = self.make_app(old101=True)
+        client = app._new_client_app()
+        self.assertIs(client.old101_service, app.old101_service)
+        self.assertTrue(client.old101_enabled)
+
+    async def test_destroy_closes_embedded_panel(self):
+        app = self.make_app(old101=True)
+        app.destroy()
+        self.assertTrue(app._closed)
+        self.assertTrue(app.old101_app._closed)
+
+
+class TestDataAvailability(unittest.TestCase):
+    def test_config_availability(self):
+        expected = {
+            "data109m": True,
+            "data101m": False,
+            "GSMDATA": True,
+            "ADRESSDATA": False,
+        }
+        with patch("src.gui._has_section", side_effect=expected.get) as has_section:
+            self.assertEqual(_config_availability(), expected)
+        self.assertEqual(
+            [call.args[0] for call in has_section.call_args_list],
+            list(DATA_SECTIONS),
+        )
+
+    def test_config_error_is_not_available(self):
+        with patch("src.gui.DatabaseProvider.has_database", side_effect=ConfigError("yok")):
+            self.assertFalse(_has_section("data109m"))
 
 
 class TestSearchClick(GuiTestCase):
@@ -399,7 +573,14 @@ class TestRunSearch(GuiTestCase):
         app = self.make_app(search=self.search)
         app._active_jobs = 1
         await app._run_search({"AD": "A"})
-        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Arama hatası: QueryError"))
+        self.assertEqual(
+            self.dialogs.messages[-1],
+            (
+                "error",
+                "Hata",
+                "Arama: veritabanına ulaşılamadı; bağlantı bilgilerini kontrol edin.",
+            ),
+        )
         self.assertFalse(app._busy)
 
     async def test_generic_error_is_visible(self):
@@ -407,7 +588,7 @@ class TestRunSearch(GuiTestCase):
         app = self.make_app(search=self.search)
         app._active_jobs = 1
         await app._run_search({"AD": "A"})
-        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Arama hatası: RuntimeError"))
+        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Arama: RuntimeError"))
 
 
 class TestRunFamily(GuiTestCase):
@@ -424,9 +605,7 @@ class TestRunFamily(GuiTestCase):
         app = self.make_app(family=self.family)
         app._active_jobs = 1
         await app._run_family(VALID_TC)
-        self.assertEqual(
-            self.dialogs.messages[-1], ("error", "Hata", "Soy ağacı hatası: RuntimeError")
-        )
+        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Soy ağacı: RuntimeError"))
         self.assertFalse(app._busy)
 
     async def test_family_not_found_message(self):
@@ -518,6 +697,19 @@ class TestLifecycle(GuiTestCase):
             (kwargs["host"], kwargs["port"], kwargs["show"], kwargs["reload"]),
             ("127.0.0.1", 9000, False, False),
         )
+
+    async def test_run_uses_ui_port_from_config(self):
+        app = self.make_app()
+        with (
+            patch("src.gui.get_ui_port", return_value=9191) as get_port,
+            patch("src.gui.app.on_shutdown"),
+            patch("src.gui.ui.run") as ui_run,
+            patch("src.gui.ensure_index_dir"),
+            patch("src.gui.cleanup_index"),
+        ):
+            app.run(show=False)
+        get_port.assert_called_once_with(app.PORT_KEY, app.PORT)
+        self.assertEqual(ui_run.call_args.kwargs["port"], 9191)
 
     async def test_remote_host_requires_explicit_opt_in(self):
         app = self.make_app()

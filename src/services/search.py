@@ -54,7 +54,7 @@ class SearchService(BaseService):
             nonlocal count
             cell = csv_cell
             fields = _FIELDS
-            for batch in self.iter_query("FULLDATA", query, tuple(params)):
+            for batch in self.iter_query("data109m", query, tuple(params)):
                 for row in batch:
                     count += 1
                     get = row.get

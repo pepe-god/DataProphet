@@ -19,10 +19,10 @@ from src.services.base import QueryError
 from src.utils import write_csv
 
 VALID_TC = "10000000001"
-CONFIG_TEXT = """[DATABASE]
+CONFIG_TEXT = """[data109m]
 database = 109m
 
-[OLD101]
+[data101m]
 database = 101m
 port = 3307
 connect_timeout = 10
@@ -266,7 +266,7 @@ class ServiceTestCase(unittest.TestCase):
             return {row["GSM"] for row in csv.DictReader(handle)}
 
     def test_connect_error_is_wrapped(self):
-        self._conn_errors["OLD101"] = RuntimeError("no db")
+        self._conn_errors["data101m"] = RuntimeError("no db")
         with self.assertRaisesRegex(QueryError, "bağlantı kurulamadı"):
             self.service.search({"Adı": "Ali"})
         self.assertEqual(list(self.root.glob("search_*.csv")), [])
@@ -402,16 +402,8 @@ class ServiceTestCase(unittest.TestCase):
         self.assertEqual(len(list(self.root.glob("Ali_Yaşar*.csv"))), 2)
         self.assertTrue((self.root / "Ali_Yaşar_2.csv").exists())
 
-    def test_main_section_prefers_old101(self):
-        self.assertEqual(self.service._main_section, "OLD101")
-
-    def test_main_section_falls_back_to_database(self):
-        self.config_path.write_text(
-            "[DATABASE]\ndatabase = 109m\n\n[GSMDATA]\ndatabase = 140gsm\n",
-            encoding="utf-8",
-        )
-        DatabaseProvider.closeall()
-        self.assertEqual(self.service._main_section, "DATABASE")
+    def test_main_section_is_data101m(self):
+        self.assertEqual(self.service._main_section, "data101m")
 
     def test_search_validation(self):
         with self.assertRaisesRegex(ValueError, "en az bir"):
@@ -516,7 +508,7 @@ class ServiceTestCase(unittest.TestCase):
     def test_gsm_connect_failure_keeps_tree_without_gsm(self):
         self.make_family_db()
         main_conn = FakeConnection(self.db)
-        self._conn_by_section["OLD101"] = main_conn
+        self._conn_by_section["data101m"] = main_conn
         self._conn_errors["GSMDATA"] = RuntimeError("gsm down")
         message, count = self.service.family_tree(VALID_TC)
         self.assertTrue(message.startswith("Kaydedildi: "))
@@ -533,7 +525,7 @@ class ServiceTestCase(unittest.TestCase):
         main_conn.cursor = Mock(return_value=main_cursor)
         gsm_conn = FakeConnection(self.db)
         gsm_conn.cursor = Mock(side_effect=RuntimeError("gsm cursor"))
-        self._conn_by_section = {"OLD101": main_conn, "GSMDATA": gsm_conn}
+        self._conn_by_section = {"data101m": main_conn, "GSMDATA": gsm_conn}
         message, count = self.service.family_tree(VALID_TC)
         self.assertTrue(message.startswith("Kaydedildi: "))
         self.assertGreater(count, 0)
@@ -830,10 +822,16 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
         app = self.make_app(service=service)
         app._set_busy()
         await app._run_family(VALID_TC)
-        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Veritabanı hatası"))
+        self.assertEqual(
+            self.dialogs.messages[-1],
+            ("error", "Hata", "Veritabanına ulaşılamadı; bağlantıyı kontrol edin."),
+        )
         app._set_busy()
         await app._run_search({"Adı": "Ali"})
-        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Yapılandırma hatası"))
+        self.assertEqual(
+            self.dialogs.messages[-1],
+            ("error", "Hata", "Yapılandırma hatası; config.ini'yi kontrol edin."),
+        )
 
     async def test_destroy_suppresses_notifications(self):
         app = self.make_app()

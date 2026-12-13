@@ -6,7 +6,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from src.database import ConfigError, DatabaseProvider, _config_path, _load_config
+from src.database import (
+    ConfigError,
+    DatabaseProvider,
+    _config_path,
+    _load_config,
+    get_ui_port,
+)
 from src.paths import CONFIG_PATH
 
 
@@ -83,7 +89,7 @@ class _ProviderTestCase(unittest.TestCase):
     def write_config(self, name="test.ini", body=None):
         path = self.tmpdir / name
         if body is None:
-            body = "[FULLDATA]\nhost = 127.0.0.1\n"
+            body = "[data109m]\nhost = 127.0.0.1\n"
         path.write_text(body, encoding="utf-8")
         os.environ["DATAPROPHET_CONFIG"] = str(path)
         return path
@@ -112,18 +118,52 @@ class TestLoadConfig(_ProviderTestCase):
 
     def test_existing_file_parsed_without_interpolation(self):
         path = self.tmpdir / "yuzde.ini"
-        path.write_text("[FULLDATA]\npassword = %100\n", encoding="utf-8")
+        path.write_text("[data109m]\npassword = %100\n", encoding="utf-8")
         config = _load_config(str(path))
         self.assertIsInstance(config, configparser.ConfigParser)
-        self.assertEqual(config["FULLDATA"]["password"], "%100")
+        self.assertEqual(config["data109m"]["password"], "%100")
 
     def test_malformed_ini_raises_config_error_with_configparser_cause(self):
         path = self.tmpdir / "bozuk.ini"
-        path.write_text("[FULLDATA\nhost = 127.0.0.1\n", encoding="utf-8")
+        path.write_text("[data109m\nhost = 127.0.0.1\n", encoding="utf-8")
         with self.assertRaises(ConfigError) as ctx:
             _load_config(str(path))
         self.assertIsInstance(ctx.exception.__cause__, configparser.Error)
         self.assertIn(str(path), str(ctx.exception))
+
+
+class TestGetUiPort(_ProviderTestCase):
+    def test_reads_configured_port(self):
+        self.write_config(body="[UI]\nweb_port = 9090\n")
+        self.assertEqual(get_ui_port("web_port", 8080), 9090)
+
+    def test_uses_default_when_section_is_missing(self):
+        self.write_config(body="[data109m]\nhost = 127.0.0.1\n")
+        self.assertEqual(get_ui_port("web_port", 8080), 8080)
+
+    def test_uses_default_when_key_is_missing(self):
+        self.write_config(body="[UI]\nweb_port = 8080\n")
+        self.assertEqual(get_ui_port("other_port", 8081), 8081)
+
+    def test_db_port_default_does_not_leak_into_ui_port(self):
+        self.write_config(body="[DEFAULT]\nport = 3307\n[UI]\n")
+        self.assertEqual(get_ui_port("web_port", 8080), 8080)
+
+    def test_uses_default_when_file_is_missing(self):
+        os.environ["DATAPROPHET_CONFIG"] = str(self.tmpdir / "yok.ini")
+        self.assertEqual(get_ui_port("web_port", 8080), 8080)
+
+    def test_invalid_value_raises_config_error(self):
+        self.write_config(body="[UI]\nweb_port = seksen\n")
+        with self.assertRaisesRegex(ConfigError, "geçersiz"):
+            get_ui_port("web_port", 8080)
+
+    def test_out_of_range_values_raise_config_error(self):
+        for value in ("0", "-1", "65536"):
+            with self.subTest(value=value):
+                self.write_config(body=f"[UI]\nweb_port = {value}\n")
+                with self.assertRaisesRegex(ConfigError, "1-65535"):
+                    get_ui_port("web_port", 8080)
 
 
 class TestGetConfigCache(_ProviderTestCase):
@@ -137,23 +177,31 @@ class TestGetConfigCache(_ProviderTestCase):
         self.assertEqual(loader.call_count, 1)
 
     def test_env_change_needs_closeall_to_reload(self):
-        self.write_config("a.ini", "[FULLDATA]\nhost = bir\n")
+        self.write_config("a.ini", "[data109m]\nhost = bir\n")
         first, _ = DatabaseProvider._get_config()
-        self.assertEqual(first["FULLDATA"]["host"], "bir")
+        self.assertEqual(first["data109m"]["host"], "bir")
 
-        self.write_config("b.ini", "[FULLDATA]\nhost = iki\n")
+        self.write_config("b.ini", "[data109m]\nhost = iki\n")
         still, _ = DatabaseProvider._get_config()
-        self.assertEqual(still["FULLDATA"]["host"], "bir")
+        self.assertEqual(still["data109m"]["host"], "bir")
 
         DatabaseProvider.closeall()
         config, path = DatabaseProvider._get_config()
-        self.assertEqual(config["FULLDATA"]["host"], "iki")
+        self.assertEqual(config["data109m"]["host"], "iki")
         self.assertEqual(path, str(self.tmpdir / "b.ini"))
 
     def test_has_section(self):
-        self.write_config(body="[DATABASE]\nhost = 127.0.0.1\n")
-        self.assertTrue(DatabaseProvider.has_section("DATABASE"))
-        self.assertFalse(DatabaseProvider.has_section("OLD101"))
+        self.write_config(body="[data101m]\nhost = 127.0.0.1\n")
+        self.assertTrue(DatabaseProvider.has_section("data101m"))
+        self.assertFalse(DatabaseProvider.has_section("data109m"))
+
+    def test_has_database_requires_non_empty_database_value(self):
+        self.write_config(body="[data109m]\nhost = 127.0.0.1\n")
+        self.assertFalse(DatabaseProvider.has_database("data109m"))
+        self.write_config(body="[data109m]\ndatabase = 109m\n")
+        DatabaseProvider.closeall()
+        self.assertTrue(DatabaseProvider.has_database("data109m"))
+        self.assertFalse(DatabaseProvider.has_database("data101m"))
 
     def test_failed_load_is_not_cached(self):
         os.environ["DATAPROPHET_CONFIG"] = str(self.tmpdir / "yok.ini")
@@ -168,14 +216,14 @@ class TestGetConfigCache(_ProviderTestCase):
             DatabaseProvider._get_config()
         self.write_config()
         config, _ = DatabaseProvider._get_config()
-        self.assertIn("FULLDATA", config)
+        self.assertIn("data109m", config)
 
 
 class TestGetPool(_ProviderTestCase):
     def test_int_params_converted_and_pool_kwargs(self):
         self.write_config(
             body=(
-                "[FULLDATA]\n"
+                "[data109m]\n"
                 "host = 127.0.0.1\n"
                 "port = 3307\n"
                 "connect_timeout = 5\n"
@@ -185,7 +233,7 @@ class TestGetPool(_ProviderTestCase):
         )
         sentinel = object()
         with self._patch_pool(return_value=sentinel) as ctor:
-            pool = DatabaseProvider.get_pool("FULLDATA")
+            pool = DatabaseProvider.get_pool("data109m")
 
         self.assertIs(pool, sentinel)
         kwargs = ctor.call_args.kwargs
@@ -196,31 +244,31 @@ class TestGetPool(_ProviderTestCase):
             self.assertIs(type(kwargs[key]), int)
         self.assertEqual(kwargs["host"], "127.0.0.1")
         self.assertEqual(kwargs["user"], "root")
-        self.assertEqual(kwargs["pool_name"], "FULLDATA_pool")
+        self.assertEqual(kwargs["pool_name"], "data109m_pool")
         self.assertEqual(kwargs["pool_size"], 10)
         self.assertIs(kwargs["pool_reset_session"], True)
 
     def test_cached_pool_returned_without_second_construction(self):
         self.write_config()
         with self._patch_pool() as ctor:
-            first = DatabaseProvider.get_pool("FULLDATA")
-            second = DatabaseProvider.get_pool("FULLDATA")
+            first = DatabaseProvider.get_pool("data109m")
+            second = DatabaseProvider.get_pool("data109m")
         self.assertIs(first, second)
         self.assertEqual(ctor.call_count, 1)
-        self.assertIs(DatabaseProvider._pools["FULLDATA"], first)
+        self.assertIs(DatabaseProvider._pools["data109m"], first)
 
     def test_missing_section_raises_with_path(self):
-        path = self.write_config(body="[DATABASE]\nhost = 127.0.0.1\n")
+        path = self.write_config(body="[data101m]\nhost = 127.0.0.1\n")
         with self.assertRaises(ConfigError) as ctx:
-            DatabaseProvider.get_pool("FULLDATA")
-        self.assertIn("FULLDATA", str(ctx.exception))
+            DatabaseProvider.get_pool("data109m")
+        self.assertIn("data109m", str(ctx.exception))
         self.assertIn(str(path), str(ctx.exception))
         self.assertEqual(DatabaseProvider._pools, {})
 
     def test_missing_file_raises(self):
         os.environ["DATAPROPHET_CONFIG"] = str(self.tmpdir / "yok.ini")
         with self.assertRaises(ConfigError):
-            DatabaseProvider.get_pool("FULLDATA")
+            DatabaseProvider.get_pool("data109m")
 
     def test_constructor_failure_releases_section_lock(self):
         self.write_config()
@@ -237,11 +285,11 @@ class TestGetPool(_ProviderTestCase):
             mock.patch("src.database.logging.exception"),
         ):
             with self.assertRaises(ConnectionError):
-                DatabaseProvider.get_pool("FULLDATA")
+                DatabaseProvider.get_pool("data109m")
             # Hata bölüm kilidini bırakmalı: sonraki çağrı yeniden kurabilmeli.
             results: list[object] = []
             retry = threading.Thread(
-                target=lambda: results.append(DatabaseProvider.get_pool("FULLDATA")),
+                target=lambda: results.append(DatabaseProvider.get_pool("data109m")),
                 daemon=True,
             )
             retry.start()
@@ -259,14 +307,14 @@ class TestGetPool(_ProviderTestCase):
             mock.patch("src.database.logging.exception") as log_exc,
             self.assertRaises(ConnectionError) as ctx,
         ):
-            DatabaseProvider.get_pool("FULLDATA")
+            DatabaseProvider.get_pool("data109m")
 
-        self.assertIn("FULLDATA", str(ctx.exception))
+        self.assertIn("data109m", str(ctx.exception))
         self.assertIn("bağlantı yok", str(ctx.exception))
         self.assertIsInstance(ctx.exception.__cause__, RuntimeError)
         self.assertTrue(ctor.called)
         log_exc.assert_called_once()
-        self.assertIn("FULLDATA", log_exc.call_args.args[0])
+        self.assertIn("data109m", log_exc.call_args.args[0])
         self.assertEqual(DatabaseProvider._pools, {})
 
     def test_success_is_logged(self):
@@ -275,22 +323,22 @@ class TestGetPool(_ProviderTestCase):
             self._patch_pool(return_value=object()),
             mock.patch("src.database.logging.info") as log_info,
         ):
-            DatabaseProvider.get_pool("FULLDATA")
+            DatabaseProvider.get_pool("data109m")
         log_info.assert_called_once()
-        self.assertIn("FULLDATA", log_info.call_args.args[0])
+        self.assertIn("data109m", log_info.call_args.args[0])
 
     def test_pool_owned_keys_are_not_passed_to_pool(self):
-        self.write_config(body="[FULLDATA]\nhost = 127.0.0.1\npool_size = 3\npool_name = ccc\n")
+        self.write_config(body="[data109m]\nhost = 127.0.0.1\npool_size = 3\npool_name = ccc\n")
         with self._patch_pool() as ctor:
-            DatabaseProvider.get_pool("FULLDATA")
+            DatabaseProvider.get_pool("data109m")
         kwargs = ctor.call_args.kwargs
         self.assertEqual(kwargs["pool_size"], 10)
-        self.assertEqual(kwargs["pool_name"], "FULLDATA_pool")
+        self.assertEqual(kwargs["pool_name"], "data109m_pool")
 
     def test_invalid_int_param_raises_config_error(self):
-        self.write_config(body="[FULLDATA]\nport = abc\n")
+        self.write_config(body="[data109m]\nport = abc\n")
         with self.assertRaises(ConfigError):
-            DatabaseProvider.get_pool("FULLDATA")
+            DatabaseProvider.get_pool("data109m")
 
     def test_directory_config_raises_config_error(self):
         os.environ["DATAPROPHET_CONFIG"] = str(self.tmpdir)
@@ -300,7 +348,7 @@ class TestGetPool(_ProviderTestCase):
     def test_closeall_clears_pools_and_config(self):
         self.write_config()
         with self._patch_pool() as ctor:
-            DatabaseProvider.get_pool("FULLDATA")
+            DatabaseProvider.get_pool("data109m")
         DatabaseProvider.closeall()
         ctor.return_value.closeall.assert_called_once_with()
         self.assertEqual(DatabaseProvider._pools, {})
@@ -311,7 +359,7 @@ class TestGetPool(_ProviderTestCase):
         self.write_config()
         legacy = _LegacyPool()
         with self._patch_pool(return_value=legacy):
-            DatabaseProvider.get_pool("FULLDATA")
+            DatabaseProvider.get_pool("data109m")
         DatabaseProvider.closeall()
         self.assertEqual(legacy.removed, 1)
 
@@ -320,14 +368,14 @@ class TestGetPool(_ProviderTestCase):
         legacy = _LegacyPool()
         legacy.closeall = "kapalı"
         with self._patch_pool(return_value=legacy):
-            DatabaseProvider.get_pool("FULLDATA")
+            DatabaseProvider.get_pool("data109m")
         DatabaseProvider.closeall()
         self.assertEqual(legacy.removed, 1)
 
     def test_same_section_race_waits_for_section_lock(self):
         self.write_config()
         lock = _RecordingLock()
-        DatabaseProvider._section_locks["FULLDATA"] = lock
+        DatabaseProvider._section_locks["data109m"] = lock
         entered = threading.Event()
         release = threading.Event()
         results: list[object] = []
@@ -338,7 +386,7 @@ class TestGetPool(_ProviderTestCase):
             return _FakePool()
 
         def worker():
-            results.append(DatabaseProvider.get_pool("FULLDATA"))
+            results.append(DatabaseProvider.get_pool("data109m"))
 
         with self._patch_pool(side_effect=make_pool) as ctor:
             first = threading.Thread(target=worker)
@@ -358,17 +406,17 @@ class TestGetPool(_ProviderTestCase):
         self.assertEqual(len(results), 2)
         self.assertIs(results[0], results[1])
         self.assertEqual(ctor.call_count, 1)
-        self.assertIs(DatabaseProvider._pools["FULLDATA"], results[0])
+        self.assertIs(DatabaseProvider._pools["data109m"], results[0])
 
     def test_construction_does_not_hold_lock_for_other_sections(self):
-        self.write_config(body="[FULLDATA]\nhost = h\n[GSMDATA]\nhost = g\n")
+        self.write_config(body="[data109m]\nhost = h\n[GSMDATA]\nhost = g\n")
         started = threading.Event()
         release = threading.Event()
         other_done = threading.Event()
         errors: list[BaseException] = []
 
         def make_pool(**kwargs):
-            if kwargs["pool_name"] == "FULLDATA_pool":
+            if kwargs["pool_name"] == "data109m_pool":
                 started.set()
                 release.wait(timeout=5)
             return _FakePool()
@@ -383,22 +431,22 @@ class TestGetPool(_ProviderTestCase):
                     done.set()
 
         with self._patch_pool(side_effect=make_pool):
-            first = threading.Thread(target=worker, args=("FULLDATA",))
+            first = threading.Thread(target=worker, args=("data109m",))
             second = threading.Thread(target=worker, args=("GSMDATA", other_done))
             first.start()
             self.assertTrue(started.wait(timeout=5))
             second.start()
-            # FULLDATA kurulumu sürerken GSMDATA bitebilmeli: kilit kurulumu kapsamaz.
+            # data109m kurulumu sürerken GSMDATA bitebilmeli: kilit kurulumu kapsamaz.
             self.assertTrue(other_done.wait(timeout=5))
             release.set()
             first.join(timeout=5)
             second.join(timeout=5)
 
         self.assertEqual(errors, [])
-        self.assertEqual(set(DatabaseProvider._pools), {"FULLDATA", "GSMDATA"})
+        self.assertEqual(set(DatabaseProvider._pools), {"data109m", "GSMDATA"})
 
     def test_closeall_during_construction_retries_with_fresh_config(self):
-        self.write_config(body="[FULLDATA]\nhost = bir\n")
+        self.write_config(body="[data109m]\nhost = bir\n")
         hosts: list[str] = []
         instances: list[_FakePool] = []
 
@@ -410,16 +458,16 @@ class TestGetPool(_ProviderTestCase):
             instances.append(pool)
             if len(hosts) == 1:
                 # Kurulum sürerken kapanış: ilk havuz saklanmamalı, yeni config okunmalı.
-                self.write_config(body="[FULLDATA]\nhost = iki\n")
+                self.write_config(body="[data109m]\nhost = iki\n")
                 DatabaseProvider.closeall()
             return pool
 
         with self._patch_pool(side_effect=make_pool):
-            pool = DatabaseProvider.get_pool("FULLDATA")
+            pool = DatabaseProvider.get_pool("data109m")
 
         self.assertEqual(hosts, ["bir", "iki"])
         self.assertEqual(len(instances), 2)
-        self.assertIs(DatabaseProvider._pools["FULLDATA"], pool)
+        self.assertIs(DatabaseProvider._pools["data109m"], pool)
         self.assertEqual(instances[0].closed, 1)
         self.assertEqual(instances[1].closed, 0)
 
@@ -430,7 +478,7 @@ class TestGetConnection(_ProviderTestCase):
         pool = mock.Mock()
         pool.get_connection.return_value = connection
         with mock.patch.object(DatabaseProvider, "get_pool", return_value=pool):
-            self.assertIs(DatabaseProvider.get_connection("FULLDATA"), connection)
+            self.assertIs(DatabaseProvider.get_connection("data109m"), connection)
         pool.get_connection.assert_called_once_with()
 
     def test_honours_pool_get_connection_errors(self):
@@ -440,7 +488,7 @@ class TestGetConnection(_ProviderTestCase):
             mock.patch.object(DatabaseProvider, "get_pool", return_value=pool),
             self.assertRaises(RuntimeError),
         ):
-            DatabaseProvider.get_connection("FULLDATA")
+            DatabaseProvider.get_connection("data109m")
 
 
 if __name__ == "__main__":
