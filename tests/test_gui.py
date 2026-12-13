@@ -249,6 +249,17 @@ class TestAvailabilityUi(GuiTestCase):
             app._availability_notes(), ["109m bölümü tanımlı değil", "GSM verisi yok (opsiyonel)"]
         )
 
+    async def test_no_data_notes_include_configuration_hint(self):
+        app = self.make_app(data109m=False, old101=False, gsm=False, address=False)
+        self.assertEqual(
+            app._availability_notes(),
+            [
+                "109m bölümü tanımlı değil",
+                "101m bölümü tanımlı değil",
+                "config.ini içinde veri bölümü yok",
+            ],
+        )
+
     async def test_only101_with_gsm_has_no_optional_warning(self):
         app = self.make_app(data109m=False, old101=True, gsm=True, address=False)
         self.assertEqual(app._availability_notes(), ["109m bölümü tanımlı değil"])
