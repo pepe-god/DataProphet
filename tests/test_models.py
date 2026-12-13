@@ -28,6 +28,9 @@ class TestPersonDefaults(unittest.TestCase):
     def test_explicit_gsm_list_is_kept(self):
         self.assertEqual(Person(GSM_LIST=["555"]).GSM_LIST, ["555"])
 
+    def test_person_has_no_instance_dict(self):
+        self.assertFalse(hasattr(Person(), "__dict__"))
+
 
 class TestPersonFromDict(unittest.TestCase):
     def test_unknown_keys_are_dropped(self):

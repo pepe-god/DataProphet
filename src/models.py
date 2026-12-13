@@ -76,7 +76,7 @@ FAMILY_FIELDS = [
 FAMILY_CSV_HEADER = ["Kategori", *FAMILY_FIELDS]
 
 
-@dataclass
+@dataclass(slots=True)
 class Person:
     TC: str = ""
     AD: str = ""
