@@ -17,6 +17,7 @@ from src.gui import (
     BrowserDialogs,
     DataProphetApp,
     _config_availability,
+    _friendly_error,
     _has_section,
 )
 from src.models import SEARCH_FIELDS_MAP
@@ -332,6 +333,24 @@ class TestOld101Merge(GuiTestCase):
         app.destroy()
         self.assertTrue(app._closed)
         self.assertTrue(app.old101_app._closed)
+
+
+class TestFriendlyErrors(unittest.TestCase):
+    def test_config_error(self):
+        message = _friendly_error(ConfigError("x"), "Arama")
+        self.assertEqual(
+            message, "Arama: yapılandırma hatası; config.ini bölümlerini kontrol edin."
+        )
+
+    def test_query_error(self):
+        message = _friendly_error(QueryError("x"), "Soy ağacı")
+        self.assertEqual(
+            message,
+            "Soy ağacı: veritabanına ulaşılamadı; bağlantı bilgilerini kontrol edin.",
+        )
+
+    def test_unknown_error_keeps_class_name(self):
+        self.assertEqual(_friendly_error(RuntimeError("x"), "Arama"), "Arama: RuntimeError")
 
 
 class TestDataAvailability(unittest.TestCase):

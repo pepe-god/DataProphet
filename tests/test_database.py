@@ -202,6 +202,9 @@ class TestGetConfigCache(_ProviderTestCase):
         DatabaseProvider.closeall()
         self.assertTrue(DatabaseProvider.has_database("data109m"))
         self.assertFalse(DatabaseProvider.has_database("data101m"))
+        self.write_config(body="[data109m]\ndatabase =   \n")
+        DatabaseProvider.closeall()
+        self.assertFalse(DatabaseProvider.has_database("data109m"))
 
     def test_failed_load_is_not_cached(self):
         os.environ["DATAPROPHET_CONFIG"] = str(self.tmpdir / "yok.ini")
