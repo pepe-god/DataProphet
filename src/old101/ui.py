@@ -55,7 +55,7 @@ class Old101App(BaseApp):
                     self._build_family_tab()
                 with ui.tab_panel(search_tab):
                     self._build_search_tab()
-            self.status_label = ui.label(STATUS_READY).classes("text-caption text-grey-5")
+            self.status_label = ui.label(STATUS_READY).classes("text-caption")
 
     def _build_family_tab(self) -> None:
         with ui.column().classes("w-full items-center gap-4"):

@@ -385,7 +385,7 @@ class DataProphetApp(BaseApp):
                         with ui.tab_panel(old101_tab):
                             self._build_old101_panel()
 
-            self.status_label = ui.label(STATUS_READY).classes("text-caption text-grey-5")
+            self.status_label = ui.label(STATUS_READY).classes("text-caption")
             self._build_dark_mode()
 
     def _build_availability_notice(self) -> None:
@@ -442,7 +442,7 @@ class DataProphetApp(BaseApp):
                 "ARAMAYI BAŞLAT", on_click=self._on_search_click, icon="search"
             )
 
-        ui.label(SEARCH_HINT).classes("text-caption text-grey-5")
+        ui.label(SEARCH_HINT).classes("text-caption")
 
     def _build_family_tab(self) -> None:
         with ui.column().classes("w-full items-center gap-4"):
@@ -451,7 +451,7 @@ class DataProphetApp(BaseApp):
             self.family_button = ui.button(
                 "SOY AĞACINI ÇIKAR", on_click=self._on_family_click, icon="account_tree"
             )
-        ui.label(FAMILY_HINT).classes("text-caption text-grey-5")
+        ui.label(FAMILY_HINT).classes("text-caption")
         if not (self.gsm_enabled and self.address_enabled):
             ui.label("GSM/adres verisi tanımlı değil; bu alanlar boş bırakılır.").classes(
                 "text-caption text-orange-8"
