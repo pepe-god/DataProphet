@@ -171,7 +171,8 @@ class FamilyService(BaseService):
             rows.extend(self._add_extended(p_tc, p_label))
 
         ensure_index_dir()
-        filename = unique_path(INDEX_DIR / f"{safe_filename(f'{main_p.AD}_{main_p.SOYAD}')}.csv")
+        name = safe_filename(f"{main_p.AD or ''}_{main_p.SOYAD or ''}")
+        filename = unique_path(INDEX_DIR / f"{name}.csv")
         logging.info(f"Dosya kaydediliyor: {filename}")
         csv_rows = [r[1].to_csv_row(r[0]) for r in rows]
         try:

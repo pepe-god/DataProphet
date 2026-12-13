@@ -51,7 +51,7 @@ SEARCH_FIELDS_MAP = {
     "Cinsiyet": "CINSIYET",
 }
 
-# 109m şemasında index yok; bu alanlarda arama tüm tabloyu tarar.
+# Bu alanlarda index yok; arama tüm tabloyu tarar.
 UNINDEXED_SEARCH_FIELDS = frozenset({"GSM", "DOGUMYERI", "MEMLEKETKOY"})
 
 # Soy ağacı çıktısındaki Person alanları; başlıklar alan adlarının kendisidir

@@ -1,3 +1,4 @@
+import importlib
 import os
 import stat
 import tempfile
@@ -22,6 +23,21 @@ class TestPathConstants(unittest.TestCase):
     def test_package_dir_is_absolute(self):
         self.assertTrue(paths.PACKAGE_DIR.is_absolute())
         self.assertTrue(paths.PROJECT_ROOT.is_absolute())
+
+    def test_installed_layout_uses_cwd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            try:
+                with (
+                    mock.patch("pathlib.Path.is_file", return_value=False),
+                    mock.patch("pathlib.Path.cwd", return_value=cwd),
+                ):
+                    reloaded = importlib.reload(paths)
+                self.assertFalse(reloaded._IS_SOURCE)
+                self.assertEqual(reloaded.CONFIG_PATH, cwd / "config.ini")
+                self.assertEqual(reloaded.INDEX_DIR, cwd / "index")
+            finally:
+                importlib.reload(paths)
 
 
 class TestEnsureIndexDir(unittest.TestCase):

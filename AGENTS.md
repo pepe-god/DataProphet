@@ -81,8 +81,8 @@ uv run python -m coverage report --fail-under=90
 
 ## Testing & QA
 
-- Framework: stdlib `unittest`; komut `uv run python -m unittest discover -s tests -t .` (`-t .` gerekli, `tests` paketi import ediliyor). Mevcut: 354 test, 2 canlı DB atlama, ~1.4 s.
+- Framework: stdlib `unittest`; komut `uv run python -m unittest discover -s tests -t .` (`-t .` gerekli, `tests` paketi import ediliyor). Mevcut: 357 test, 2 canlı DB atlama, ~2 s.
 - Testler tarayıcı/Playwright/Docker yok; GUI testleri `nicegui.ui.Client(page("/"))` + fake dialog/`inline_io`; servisler fake cursor/connection; old101 fake DB.
-- Coverage: branch, `source = src`, omit yalnız `src/main.py` ve `src/__main__.py`; `fail_under = 90` tek kapı. Mevcut yerel: %99 (1183 stmt, 306 branch).
+- Coverage: branch, `source = src`, omit yalnız `src/main.py` ve `src/__main__.py`; `fail_under = 90` tek kapı. Mevcut yerel: %99 (1190 stmt, 308 branch).
 - Canlı testler: `DP_TEST_TC` ve ulaşılabilir `FULLDATA` gerekir; `_live_ready()` import zamanında hesaplanır. Sadece `TestSearchLive` (2 test) canlıdır. Bogus TC atlamaz, `count == 1` beklentisini bozar.
 - Uyarılar: (1) `src/config.ini` gitignored; uygulamayı çalıştırmak için temiz checkout'ta `cp src/config.ini.example src/config.ini` gerekir, testler dosyanın varlığını zorunlu kılmaz. (2) `tests/test_search.py` import sırasında DB'ye bakar; DB yoksa skip öncesi traceback loglayabilir. (3) GUI testleri NiceGUI özel API'lerine yakın; old101 testleri alt süreçler çalıştırır.

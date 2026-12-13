@@ -807,6 +807,14 @@ class TestGenerateTree(unittest.TestCase):
         self.assertEqual((rows[8][1], rows[8][2], rows[8][3]), (TC_UNCLE, "AMCA", "BABA"))
         self.assertEqual(rows[1][4], "555 | 666")
 
+    def test_null_surname_does_not_become_none_in_filename(self):
+        service = _FakeFamily()
+        self._patch_index()
+        main = Person(TC=TC_MAIN, AD="ALİ", SOYAD=None)
+        with _patch_tree_parts(service, get_full_person={"return_value": main}):
+            result = service.generate_tree(TC_MAIN)
+        self.assertEqual(result, f"Kaydedildi: {self.tmp / 'ALİ_.csv'}")
+
     def test_success_passes_header_rows_and_unique_filename_to_save(self):
         service = _FakeFamily()
         self._patch_index()

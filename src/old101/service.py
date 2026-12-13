@@ -248,6 +248,7 @@ class Old101Service(BaseService):
         entries = [(main, "Ana Kayıt"), *self._relatives(main)]
         gsm_cache = GsmStore(lambda query, params: self.execute_query("GSMDATA", query, params))
         gsm_map: dict[str, list[str]] = {}
+        gsm_failed = False
         tcs = [str(person.get("TC") or "") for person, _ in entries]
         try:
             for chunk in batched(
@@ -257,9 +258,12 @@ class Old101Service(BaseService):
             ):
                 gsm_map.update(gsm_cache.for_tcs(chunk))
         except QueryError:
+            gsm_failed = True
             logging.warning("GSMDATA sorgusu başarısız; GSM numaraları atlandı")
 
         def gsm_text(person: dict) -> str:
+            if gsm_failed:
+                return "GSM alınamadı"
             return ", ".join(gsm_map.get(str(person.get("TC") or ""), [])) or "Yok"
 
         name = safe_filename(f"{main.get('ADI') or ''}_{main.get('SOYADI') or ''}")

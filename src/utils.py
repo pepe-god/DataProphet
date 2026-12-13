@@ -128,11 +128,14 @@ def write_csv(
     metadata: dict | None = None,
     metadata_factory: Callable[[], dict] | None = None,
 ) -> str:
-    """CSV'yi 0600 açıp akıtarak yazar; yarım dosya bırakmadan yayımlar.
+    """CSV'yi 0600 açıp akıtarak yazar; yarım içerik yayımlamaz.
 
     Veri satırları `.part` dosyasına yazılır ve ancak tamamlanınca son ada
     taşınır. Metadata yazılamazsa CSV korunur; metadata bilgi dosyasıdır.
     """
+    # shortcut: son ad `unique_path` ile önceden ayrıldığı için iş sürerken ve
+    # çökme sonrası 0 bayt görünür; yaşlı `.part`/CSV çiftlerini temizlemek
+    # gerekirse mtime kontrolüyle sil.
     path = Path(filename)
     part = path.with_name(f"{path.name}{PART_SUFFIX}")
     meta_path = Path(f"{path}.meta.txt")
@@ -178,18 +181,18 @@ def cleanup_index(index_dir: Path) -> list[Path]:
     index_dir = Path(index_dir)
     if not index_dir.is_dir():
         return []
-    # Tek scandir geçişi: is_file() dizin girişinden gelir, dosya başına ayrıca stat gerekmez.
-    # Meta yalnız CSV son ada taşındıktan sonra yazılır; eşzamanlı yazım bu kuralı bozmaz.
     with os.scandir(index_dir) as it:
         entries = list(it)
-    names = {entry.name for entry in entries}
     removed: list[Path] = []
     for entry in entries:
         if not entry.is_file() or not entry.name.endswith(META_SUFFIX):
             continue
-        # `.meta.txt` gibi boş bir CSV adı names kümesinde yoktur.
-        if entry.name[: -len(META_SUFFIX)] not in names:
-            deleted = _unlink(Path(entry.path))
-            if deleted is not None:
-                removed.append(deleted)
+        # Meta yalnız CSV son ada taşındıktan sonra yazılır; silmeden önce CSV'yi
+        # yeniden kontrol et, çünkü başka süreç tarama sırasında yazmış olabilir.
+        csv_name = entry.name[: -len(META_SUFFIX)]
+        if csv_name and (index_dir / csv_name).exists():
+            continue
+        deleted = _unlink(Path(entry.path))
+        if deleted is not None:
+            removed.append(deleted)
     return removed

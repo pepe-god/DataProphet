@@ -57,7 +57,7 @@ Sonuçlar kaynak ağacında proje kökündeki, kurulu pakette çalışma dizinin
 
 ## Çıktıların temizlenmesi
 
-Uygulama her açılışta `index/` klasöründe eşleşen CSV'si olmayan `.meta.txt` dosyalarını siler. CSV'ler kendiliğinden silinmez; artık çıktıları ve yarım kalmış `.part` dosyalarını elle kaldırın:
+Uygulama her açılışta `index/` klasöründe eşleşen CSV'si olmayan `.meta.txt` dosyalarını siler. CSV'ler kendiliğinden silinmez; artık çıktıları, yarım kalmış `.part` dosyalarını ve 0 baytlık `.csv` dosyalarını elle kaldırın:
 
 ```bash
 rm index/*.csv index/*.meta.txt index/*.part

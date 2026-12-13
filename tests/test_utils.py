@@ -1,3 +1,4 @@
+import contextlib
 import os
 import stat
 import tempfile
@@ -339,6 +340,23 @@ class TestCleanupIndex(unittest.TestCase):
         self.assertFalse(orphan.exists())
         self.assertTrue(paired.exists())
         self.assertTrue(paired_meta.exists())
+
+    def test_meta_is_kept_when_csv_appears_after_scan(self):
+        meta = self.touch("yeni.csv.meta.txt", 10)
+        real_scandir = os.scandir
+
+        @contextlib.contextmanager
+        def publish_after_snapshot(path):
+            with real_scandir(path) as it:
+                entries = list(it)
+            (self.dir / "yeni.csv").write_text("x", encoding="utf-8")
+            yield entries
+
+        with mock.patch("src.utils.os.scandir", side_effect=publish_after_snapshot):
+            removed = cleanup_index(self.dir)
+
+        self.assertEqual(removed, [])
+        self.assertTrue(meta.exists())
 
     def test_meta_file_without_csv_name_is_removed(self):
         orphan = self.touch(".meta.txt", 10)

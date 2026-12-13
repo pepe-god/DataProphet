@@ -239,7 +239,10 @@ class TestSearchClick(GuiTestCase):
         app.search_entries["GSM"].value = "5551112233"
         await app._on_search_click()
         self.assertEqual(self.dialogs.confirmations[0][0], "Geniş Tarama")
-        self.assertIn("indekssiz", self.dialogs.confirmations[0][1])
+        message = self.dialogs.confirmations[0][1]
+        self.assertIn("indekssiz", message)
+        for label in ("GSM", "Doğum Yeri", "Memleket Köyü"):
+            self.assertIn(label, message)
         self.search_service.search.assert_not_called()
 
     async def test_unlimited_needs_confirmation(self):

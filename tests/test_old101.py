@@ -260,6 +260,11 @@ class ServiceTestCase(unittest.TestCase):
     def _search_cursor(self):
         return self.db.connections[0].cursors[0]
 
+    @staticmethod
+    def _gsm_values(path: Path) -> set[str]:
+        with path.open(encoding="utf-8", newline="") as handle:
+            return {row["GSM"] for row in csv.DictReader(handle)}
+
     def test_connect_error_is_wrapped(self):
         self._conn_errors["OLD101"] = RuntimeError("no db")
         with self.assertRaisesRegex(QueryError, "bağlantı kurulamadı"):
@@ -516,7 +521,9 @@ class ServiceTestCase(unittest.TestCase):
         message, count = self.service.family_tree(VALID_TC)
         self.assertTrue(message.startswith("Kaydedildi: "))
         self.assertGreater(count, 0)
-        self.assertTrue(Path(message.removeprefix("Kaydedildi: ")).exists())
+        path = Path(message.removeprefix("Kaydedildi: "))
+        self.assertTrue(path.exists())
+        self.assertEqual(self._gsm_values(path), {"GSM alınamadı"})
         self.assertTrue(main_conn.closed)
 
     def test_gsm_cursor_failure_keeps_tree_without_gsm(self):
@@ -530,7 +537,9 @@ class ServiceTestCase(unittest.TestCase):
         message, count = self.service.family_tree(VALID_TC)
         self.assertTrue(message.startswith("Kaydedildi: "))
         self.assertGreater(count, 0)
-        self.assertTrue(Path(message.removeprefix("Kaydedildi: ")).exists())
+        path = Path(message.removeprefix("Kaydedildi: "))
+        self.assertTrue(path.exists())
+        self.assertEqual(self._gsm_values(path), {"GSM alınamadı"})
         self.assertTrue(main_cursor.closed)
         self.assertTrue(main_conn.closed)
         self.assertTrue(gsm_conn.closed)

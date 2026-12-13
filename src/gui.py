@@ -26,6 +26,9 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _LIMIT_STRIP_TRANS = str.maketrans("", "", " \u00a0\u202f")
 _LIMIT_RE = re.compile(r"[+-]?(?:\d{1,3}(?:\.\d{3})+|\d+)")
 _DEFAULT_LIMIT_LABEL = f"{DEFAULT_RESULT_LIMIT:,}".replace(",", ".")
+_UNINDEXED_LABELS = ", ".join(
+    label for label, field in SEARCH_FIELDS_MAP.items() if field in UNINDEXED_SEARCH_FIELDS
+)
 
 
 def _saved_path(message: str) -> str | None:
@@ -361,7 +364,7 @@ class DataProphetApp(BaseApp):
         if wide and not await self._dialogs.confirm(
             "Geniş Tarama",
             "Kriterlerden biri '%' içeriyor veya indekssiz bir alan "
-            "(GSM, Doğum Yeri, Memleket Köyü) kullanıyor; bu tüm tabloyu "
+            f"({_UNINDEXED_LABELS}) kullanıyor; bu tüm tabloyu "
             "tarayabilir (108M satır).\nDevam edilsin mi?",
         ):
             return False, None
