@@ -385,6 +385,25 @@ class TestAvailabilityFromConfig(unittest.TestCase):
                 )
 
 
+class TestDefaultAvailability(unittest.IsolatedAsyncioTestCase):
+    async def test_constructor_uses_config_probe(self):
+        availability = {
+            "data109m": True,
+            "data101m": False,
+            "GSMDATA": True,
+            "ADRESSDATA": True,
+        }
+        with patch("src.gui._config_availability", return_value=availability) as probe:
+            app = DataProphetApp(
+                availability=None,
+                io_runner=inline_io,
+                dialogs=FakeDialogs(),
+            )
+        probe.assert_called_once_with()
+        self.assertTrue(app.data109m_enabled)
+        self.assertFalse(app.old101_enabled)
+
+
 class TestFriendlyErrors(unittest.TestCase):
     def test_config_error(self):
         message = _friendly_error(ConfigError("x"), "Arama")
