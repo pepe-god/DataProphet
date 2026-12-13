@@ -43,7 +43,6 @@ EXCLUDES = (
     "pkg_resources",
     "mysql.connector.aio",
     "mysql.connector.django",
-    "mysql.connector.opentelemetry",
 )
 
 
@@ -65,8 +64,10 @@ def main() -> None:
         str(ROOT),
         "--add-data",
         f"{Path(nicegui.__file__).parent}{os.pathsep}nicegui",
-        "--collect-all",
-        "mysql.connector",
+        "--collect-submodules",
+        "mysql.connector.plugins",
+        "--collect-submodules",
+        "mysql.connector.locales",
     ]
     for module in EXCLUDES:
         command.extend(["--exclude-module", module])
