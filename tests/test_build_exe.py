@@ -33,6 +33,28 @@ class TestBuildFingerprint(unittest.TestCase):
                 second = module._fingerprint()
         self.assertNotEqual(first, second)
 
+    def test_main_skips_matching_fingerprint(self):
+        module = _load_build_script()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dist = root / "dist"
+            build = root / "build"
+            target = dist / "DataProphet"
+            target.mkdir(parents=True)
+            build.mkdir()
+            stamp = build / ".fingerprint"
+            stamp.write_text("same", encoding="utf-8")
+            with (
+                mock.patch.object(module, "ROOT", root),
+                mock.patch.object(module, "DIST", dist),
+                mock.patch.object(module, "BUILD", build),
+                mock.patch.object(module, "STAMP", stamp),
+                mock.patch.object(module, "_fingerprint", return_value="same"),
+                mock.patch.object(module.subprocess, "run") as run,
+            ):
+                module.main()
+        run.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

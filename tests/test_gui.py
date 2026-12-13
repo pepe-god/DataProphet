@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 from nicegui.client import Client
+from nicegui.elements.button import Button
 from nicegui.elements.label import Label
 from nicegui.elements.page_sticky import PageSticky
 from nicegui.page import page
@@ -280,6 +281,14 @@ class TestAvailabilityUi(GuiTestCase):
         ]
         self.assertTrue(
             any(element._props.get("position") == "bottom-right" for element in stickies)
+        )
+        buttons = [
+            element
+            for element in app.dark_mode.client.elements.values()
+            if isinstance(element, Button)
+        ]
+        self.assertTrue(
+            any("Koyu tema" in element._props.get("aria-label", "") for element in buttons)
         )
 
 
