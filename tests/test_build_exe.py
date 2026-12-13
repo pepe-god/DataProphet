@@ -33,6 +33,17 @@ class TestBuildFingerprint(unittest.TestCase):
                 second = module._fingerprint()
         self.assertNotEqual(first, second)
 
+    def test_build_command_contains_critical_flags(self):
+        module = _load_build_script()
+        command = module._build_command(Path("/tmp/nicegui"), clean=True)
+        self.assertIn("--onedir", command)
+        self.assertIn("--noconfirm", command)
+        self.assertIn("--clean", command)
+        self.assertIn("--exclude-module", command)
+        self.assertIn("mysql.connector.plugins", command)
+        self.assertIn("mysql.connector.locales", command)
+        self.assertIn(str(module.ROOT / "dev" / "entry_data.py"), command)
+
     def test_main_skips_matching_fingerprint(self):
         module = _load_build_script()
         with tempfile.TemporaryDirectory() as tmp:

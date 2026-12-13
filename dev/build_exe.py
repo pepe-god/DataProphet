@@ -80,6 +80,38 @@ def _fingerprint() -> str:
     return digest.hexdigest()
 
 
+def _build_command(nicegui_dir: Path, *, clean: bool) -> list[str]:
+    """PyInstaller komut satırını üretir; test edilebilir tek nokta."""
+    command = [
+        sys.executable,
+        "-m",
+        "PyInstaller",
+        "--noconfirm",
+        "--onedir",
+        "--name",
+        "DataProphet",
+        "--specpath",
+        str(BUILD),
+        "--paths",
+        str(ROOT),
+        "--add-data",
+        f"{nicegui_dir}{os.pathsep}nicegui",
+        "--collect-submodules",
+        "mysql.connector.plugins",
+        "--collect-submodules",
+        "mysql.connector.locales",
+    ]
+    for module in EXCLUDES:
+        command.extend(["--exclude-module", module])
+    if clean:
+        command.append("--clean")
+    # Sembol tablosu temizliği yalnız Linux'ta güvenli; macOS imzasını bozabilir.
+    if sys.platform.startswith("linux") and shutil.which("strip"):
+        command.append("--strip")
+    command.append(str(ROOT / "dev" / "entry_data.py"))
+    return command
+
+
 def main() -> None:
     import nicegui
 
@@ -97,33 +129,7 @@ def main() -> None:
         return
 
     started = time.monotonic()
-    command = [
-        sys.executable,
-        "-m",
-        "PyInstaller",
-        "--noconfirm",
-        "--onedir",
-        "--name",
-        "DataProphet",
-        "--specpath",
-        str(BUILD),
-        "--paths",
-        str(ROOT),
-        "--add-data",
-        f"{Path(nicegui.__file__).parent}{os.pathsep}nicegui",
-        "--collect-submodules",
-        "mysql.connector.plugins",
-        "--collect-submodules",
-        "mysql.connector.locales",
-    ]
-    for module in EXCLUDES:
-        command.extend(["--exclude-module", module])
-    if clean:
-        command.append("--clean")
-    # Sembol tablosu temizliği yalnız Linux'ta güvenli; macOS imzasını bozabilir.
-    if sys.platform.startswith("linux") and shutil.which("strip"):
-        command.append("--strip")
-    command.append(str(ROOT / "dev" / "entry_data.py"))
+    command = _build_command(Path(nicegui.__file__).parent, clean=clean)
     subprocess.run(command, check=True, cwd=ROOT)
     config = target / "config.ini"
     if not config.exists():
