@@ -8,7 +8,6 @@ from unittest import mock
 from src.utils import (
     batched,
     clean_address,
-    clean_value,
     cleanup_index,
     coerce_ints,
     csv_cell,
@@ -82,29 +81,6 @@ class TestCleanAddress(unittest.TestCase):
         self.assertEqual(clean_address("   "), "")
 
 
-class TestCleanValue(unittest.TestCase):
-    def test_yok_variants(self):
-        self.assertEqual(clean_value("YOK"), "")
-        self.assertEqual(clean_value("Yok"), "Yok")
-
-    def test_none_and_blank(self):
-        self.assertEqual(clean_value(" None "), "")
-        self.assertEqual(clean_value("   "), "")
-        self.assertEqual(clean_value(None), "")
-
-    def test_repeated_yok_words_are_empty(self):
-        self.assertEqual(clean_value("YOK YOK"), "")
-        self.assertEqual(clean_value("  YOK   YOK  "), "")
-
-    def test_yok_mixed_with_other_words_is_kept(self):
-        self.assertEqual(clean_value("YOK 5"), "YOK 5")
-        self.assertEqual(clean_value("5 YOK"), "5 YOK")
-
-    def test_non_string_values_are_stringified(self):
-        self.assertEqual(clean_value(0), "0")
-        self.assertEqual(clean_value(False), "False")
-
-
 class TestMaskTc(unittest.TestCase):
     def test_short_and_missing_values_are_fully_masked(self):
         self.assertEqual(mask_tc(None), "***")
@@ -135,8 +111,30 @@ class TestCsvCell(unittest.TestCase):
 
     def test_value_is_cleaned_before_escaping(self):
         self.assertEqual(csv_cell(None), "")
+        self.assertEqual(csv_cell(" None "), "")
         self.assertEqual(csv_cell("YOK"), "")
         self.assertEqual(csv_cell(" =1 "), "'=1")
+        self.assertEqual(csv_cell(0), "0")
+        self.assertEqual(csv_cell(False), "False")
+        self.assertEqual(csv_cell("\u00a0"), "")
+
+    def test_single_character_prefixes_are_escaped(self):
+        for char in ("=", "+", "-", "@"):
+            self.assertEqual(csv_cell(char), f"'{char}")
+            self.assertEqual(csv_cell(f"  {char}  "), f"'{char}")
+
+    def test_prefix_character_outside_first_position_is_not_escaped(self):
+        self.assertEqual(csv_cell("A@B"), "A@B")
+        self.assertEqual(csv_cell("5-3"), "5-3")
+
+    def test_yok_lookalikes_are_kept(self):
+        self.assertEqual(csv_cell("Yok"), "Yok")
+        self.assertEqual(csv_cell("YOKSUL"), "YOKSUL")
+        self.assertEqual(csv_cell("YOKYOK"), "YOKYOK")
+        self.assertEqual(csv_cell("YOK YOK 5"), "YOK YOK 5")
+        self.assertEqual(csv_cell("YOK, YOK"), "YOK, YOK")
+        self.assertEqual(csv_cell(" YOK YOK "), "")
+        self.assertEqual(csv_cell("  YOK   YOK  "), "")
 
 
 class TestSafeFilename(unittest.TestCase):

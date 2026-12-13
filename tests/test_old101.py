@@ -1,4 +1,5 @@
 import asyncio
+import csv
 import os
 import subprocess
 import sys
@@ -15,7 +16,6 @@ from src.old101 import service as old_service
 from src.old101.service import CSV_HEADER_TREE, SEARCH_FIELDS, Old101Service
 from src.old101.ui import DEFAULT_RESULT_LIMIT, STATUS_READY, Old101App
 from src.services.base import QueryError
-from src.services.gsm import GsmStore
 from src.utils import write_csv
 
 VALID_TC = "10000000001"
@@ -85,8 +85,25 @@ class FakeCursor:
 
     def fetchall(self):
         query, params = self.query, self.params
+        if "TC, GSM FROM" in query:
+            return [
+                {"TC": tc, "GSM": row.get("GSM")}
+                for tc in params
+                for row in self.db.gsm.get(str(tc), [])
+                if row.get("GSM")
+            ]
         if "GSM FROM" in query:
             return self.db.gsm.get(str(params[0]), [])
+        if "WHERE TC IN" in query:
+            return [self.db.people[str(tc)] for tc in params if str(tc) in self.db.people]
+        if "ANNETC IN" in query:
+            half = len(params) // 2
+            mothers, fathers = set(params[:half]), set(params[half:])
+            return [
+                row
+                for row in self.db.people.values()
+                if row.get("ANNETC") in mothers or row.get("BABATC") in fathers
+            ]
         if "TC != %s" in query:
             fields = []
             if "ANNETC = %s" in query:
@@ -256,15 +273,55 @@ class ServiceTestCase(unittest.TestCase):
         self.assertTrue(cursor.closed)
         self.assertTrue(conn.closed)
 
-    def test_parent_and_gsm_helpers(self):
+    def test_batch_helpers_group_people(self):
         self.make_family_db()
-        self.assertIsNone(self.service._parent({"ANNETC": "123"}, "ANNETC"))
         self.assertEqual(self.service._parent_tc({"ANNETC": None}, "ANNETC"), "")
-        gsm = GsmStore(lambda query, params: self.service.execute_query("GSMDATA", query, params))
-        self.assertEqual(self.service._gsm(VALID_TC, gsm), "555")
-        self.assertEqual(self.service._gsm("99999999999", gsm), "Yok")
-        self.assertEqual(len(self.service._children(VALID_TC)), 1)
+        self.assertEqual(set(self.service._people_by_tc([VALID_TC, "99999999999"])), {VALID_TC})
+        self.assertEqual(len(self.service._children_by_parent([VALID_TC])[VALID_TC]), 1)
+        self.assertEqual(self.service._children_by_parent(["bad"]), {})
         self.assertEqual(len(self.service._siblings(self.db.people[VALID_TC])), 1)
+
+        executed = [
+            (query, params)
+            for conn in self.db.connections
+            for cursor in conn.cursors
+            for query, params in cursor.executed
+        ]
+        self.assertIn(
+            (f"{old_service._SELECT} WHERE TC IN (%s,%s)", (VALID_TC, "99999999999")),
+            executed,
+        )
+        self.assertTrue(
+            any(
+                "ANNETC IN (%s) OR BABATC IN (%s)" in query and params == (VALID_TC, VALID_TC)
+                for query, params in executed
+            )
+        )
+
+    def test_batch_helpers_split_chunks_at_limit(self):
+        self.make_family_db()
+        tcs = [VALID_TC, "20000000001", "30000000001"]
+        with patch.object(old_service, "IN_CHUNK_SIZE", 2):
+            people = self.service._people_by_tc(tcs)
+            grouped = self.service._children_by_parent(tcs)
+
+        self.assertEqual(set(people), set(tcs))
+        self.assertIn("60000000001", [row["TC"] for row in grouped[VALID_TC]])
+        # Son dilim (yalnız baba) de gruplanmalı: sınır taşması regresyonunu yakalar.
+        self.assertIn(VALID_TC, [row["TC"] for row in grouped["30000000001"]])
+        executed = [
+            (query, params)
+            for conn in self.db.connections
+            for cursor in conn.cursors
+            for query, params in cursor.executed
+        ]
+        tc_chunks = [params for query, params in executed if "WHERE TC IN" in query]
+        self.assertEqual([len(chunk) for chunk in tc_chunks], [2, 1])
+        child_chunks = [params for query, params in executed if "ANNETC IN" in query]
+        self.assertEqual([len(chunk) // 2 for chunk in child_chunks], [2, 1])
+        self.assertTrue(
+            all(chunk[: len(chunk) // 2] == chunk[len(chunk) // 2 :] for chunk in child_chunks)
+        )
 
     def test_cell_sanitizes_formula_and_label_strips(self):
         self.assertEqual(self.service._cell({"ADI": "=BAD"}, "Kategori", "Yok")[2], "'=BAD")
@@ -288,8 +345,14 @@ class ServiceTestCase(unittest.TestCase):
         path = next(self.root.glob("Ali_Yaşar*.csv"))
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         text = path.read_text(encoding="utf-8")
-        headers = text.splitlines()[0].split(",")
-        self.assertEqual(headers, CSV_HEADER_TREE)
+        rows = list(csv.reader(text.splitlines()))
+        header = rows[0]
+        self.assertEqual(header, CSV_HEADER_TREE)
+        tc_index, gsm_index = header.index("TC"), header.index("GSM")
+        gsm_by_tc = {row[tc_index]: row[gsm_index] for row in rows[1:]}
+        self.assertEqual(gsm_by_tc[VALID_TC], "555")
+        self.assertEqual(gsm_by_tc["20000000001"], "111")
+        self.assertEqual(gsm_by_tc["60000000001"], "Yok")
         for expected in (
             "Ana Kayıt",
             "Anne",
@@ -303,9 +366,6 @@ class ServiceTestCase(unittest.TestCase):
             "Amca/Hala",
             "Kuzen",
             "Çocuk Yaşar'ın Çocuğu",
-            "555",
-            "111",
-            "Yok",
         ):
             self.assertIn(expected, text)
 
@@ -475,12 +535,33 @@ class ServiceTestCase(unittest.TestCase):
         self.assertTrue(cursor.closed)
         self.assertTrue(conn.closed)
 
+    def test_family_tree_batches_queries_for_large_family(self):
+        children = [person(f"55{i:09d}", f"Çocuk{i}", mother=VALID_TC) for i in range(200)]
+        grandchildren = [person(f"56{i:09d}", f"Torun{i}", mother=f"55{i:09d}") for i in range(200)]
+        self.db.people = {
+            row["TC"]: row for row in [person(VALID_TC, "Ali"), *children, *grandchildren]
+        }
+        self.db.gsm = {VALID_TC: [{"GSM": "555"}]}
+        _message, count = self.service.family_tree(VALID_TC)
+        self.assertEqual(count, 401)
+        queries = [
+            query
+            for conn in self.db.connections
+            for cursor in conn.cursors
+            for query, _params in cursor.executed
+        ]
+        self.assertEqual(len([q for q in queries if "TC, GSM FROM" in q]), 1)
+        self.assertFalse([q for q in queries if "GSM FROM" in q and "TC, GSM FROM" not in q])
+        # Ana kayıt + çocuklar + torunlar + tek GSM sorgusu.
+        self.assertEqual(len(queries), 4)
+
     def test_invalid_parent_tcs_are_not_queried(self):
         self.db.people = {
             VALID_TC: person(VALID_TC, "Ali"),
             "70000000001": person("70000000001", "Orphan"),
         }
-        self.assertEqual(self.service._children("bad"), [])
+        self.assertEqual(self.service._children_by_parent(["bad"]), {})
+        self.assertEqual(self.service._people_by_tc(["", "bad"]), {})
         self.assertEqual(self.service._siblings(self.db.people[VALID_TC]), [])
         self.assertEqual(self.db.connections, [])
 

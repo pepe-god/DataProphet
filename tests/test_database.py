@@ -20,16 +20,46 @@ class _LegacyPool:
         self.removed += 1
 
 
+class _FakePool:
+    """`closeall()` çağrısını sayan sahte havuz."""
+
+    def __init__(self, **_kwargs):
+        self.closed = 0
+
+    def closeall(self):
+        self.closed += 1
+
+
+class _RecordingLock:
+    """Bölüm kilidi bekleyen iş parçacığını deterministik olarak yakalar."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.blocked = threading.Event()
+
+    def __enter__(self):
+        if not self._lock.acquire(blocking=False):
+            self.blocked.set()
+            self._lock.acquire()
+        return self
+
+    def __exit__(self, *_exc_info):
+        self._lock.release()
+        return False
+
+
 class _ProviderTestCase(unittest.TestCase):
     def setUp(self):
         self._saved_env = os.environ.get("DATAPROPHET_CONFIG")
         self._saved_pools = DatabaseProvider._pools
+        self._saved_section_locks = DatabaseProvider._section_locks
         self._saved_config = DatabaseProvider._config
         self._saved_config_path = DatabaseProvider._config_path
         self._saved_lock = DatabaseProvider._lock
 
         # İzole et: canlı DB testlerinden kalan havuz/önbellek sonucu etkilemesin.
         DatabaseProvider._pools = {}
+        DatabaseProvider._section_locks = {}
         DatabaseProvider._config = None
         DatabaseProvider._config_path = None
         DatabaseProvider._lock = threading.Lock()
@@ -45,6 +75,7 @@ class _ProviderTestCase(unittest.TestCase):
             os.environ["DATAPROPHET_CONFIG"] = self._saved_env
 
         DatabaseProvider._pools = self._saved_pools
+        DatabaseProvider._section_locks = self._saved_section_locks
         DatabaseProvider._config = self._saved_config
         DatabaseProvider._config_path = self._saved_config_path
         DatabaseProvider._lock = self._saved_lock
@@ -191,6 +222,36 @@ class TestGetPool(_ProviderTestCase):
         with self.assertRaises(ConfigError):
             DatabaseProvider.get_pool("FULLDATA")
 
+    def test_constructor_failure_releases_section_lock(self):
+        self.write_config()
+        calls: list[int] = []
+
+        def make_pool(**_kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("ilk deneme")
+            return _FakePool()
+
+        with (
+            self._patch_pool(side_effect=make_pool),
+            mock.patch("src.database.logging.exception"),
+        ):
+            with self.assertRaises(ConnectionError):
+                DatabaseProvider.get_pool("FULLDATA")
+            # Hata bölüm kilidini bırakmalı: sonraki çağrı yeniden kurabilmeli.
+            results: list[object] = []
+            retry = threading.Thread(
+                target=lambda: results.append(DatabaseProvider.get_pool("FULLDATA")),
+                daemon=True,
+            )
+            retry.start()
+            retry.join(timeout=5)
+
+        self.assertFalse(retry.is_alive())
+        self.assertEqual(len(results), 1)
+        self.assertIsInstance(results[0], _FakePool)
+        self.assertEqual(len(calls), 2)
+
     def test_constructor_error_wrapped_and_logged(self):
         self.write_config()
         with (
@@ -263,33 +324,104 @@ class TestGetPool(_ProviderTestCase):
         DatabaseProvider.closeall()
         self.assertEqual(legacy.removed, 1)
 
-    def test_two_threads_construct_single_pool(self):
+    def test_same_section_race_waits_for_section_lock(self):
         self.write_config()
-        sentinel = object()
-        barrier = threading.Barrier(2)
+        lock = _RecordingLock()
+        DatabaseProvider._section_locks["FULLDATA"] = lock
+        entered = threading.Event()
+        release = threading.Event()
         results: list[object] = []
-        errors: list[BaseException] = []
+
+        def make_pool(**_kwargs):
+            entered.set()
+            release.wait(timeout=5)
+            return _FakePool()
 
         def worker():
+            results.append(DatabaseProvider.get_pool("FULLDATA"))
+
+        with self._patch_pool(side_effect=make_pool) as ctor:
+            first = threading.Thread(target=worker)
+            first.start()
+            self.assertTrue(entered.wait(timeout=5))
+
+            second = threading.Thread(target=worker)
+            second.start()
+            # İkinci iş parçacığı bölüm kilidinde beklemeli; ikinci kurulum başlamamalı.
+            self.assertTrue(lock.blocked.wait(timeout=5))
+            self.assertEqual(ctor.call_count, 1)
+
+            release.set()
+            first.join(timeout=5)
+            second.join(timeout=5)
+
+        self.assertEqual(len(results), 2)
+        self.assertIs(results[0], results[1])
+        self.assertEqual(ctor.call_count, 1)
+        self.assertIs(DatabaseProvider._pools["FULLDATA"], results[0])
+
+    def test_construction_does_not_hold_lock_for_other_sections(self):
+        self.write_config(body="[FULLDATA]\nhost = h\n[GSMDATA]\nhost = g\n")
+        started = threading.Event()
+        release = threading.Event()
+        other_done = threading.Event()
+        errors: list[BaseException] = []
+
+        def make_pool(**kwargs):
+            if kwargs["pool_name"] == "FULLDATA_pool":
+                started.set()
+                release.wait(timeout=5)
+            return _FakePool()
+
+        def worker(section, done=None):
             try:
-                barrier.wait(timeout=5)
-                results.append(DatabaseProvider.get_pool("FULLDATA"))
+                DatabaseProvider.get_pool(section)
             except BaseException as exc:
                 errors.append(exc)
+            finally:
+                if done is not None:
+                    done.set()
 
-        with self._patch_pool(return_value=sentinel) as ctor:
-            threads = [threading.Thread(target=worker) for _ in range(2)]
-            for thread in threads:
-                thread.start()
-            for thread in threads:
-                thread.join(timeout=5)
+        with self._patch_pool(side_effect=make_pool):
+            first = threading.Thread(target=worker, args=("FULLDATA",))
+            second = threading.Thread(target=worker, args=("GSMDATA", other_done))
+            first.start()
+            self.assertTrue(started.wait(timeout=5))
+            second.start()
+            # FULLDATA kurulumu sürerken GSMDATA bitebilmeli: kilit kurulumu kapsamaz.
+            self.assertTrue(other_done.wait(timeout=5))
+            release.set()
+            first.join(timeout=5)
+            second.join(timeout=5)
 
         self.assertEqual(errors, [])
-        self.assertEqual(len(results), 2)
-        self.assertIs(results[0], sentinel)
-        self.assertIs(results[1], sentinel)
-        self.assertEqual(ctor.call_count, 1)
-        self.assertEqual(DatabaseProvider._pools, {"FULLDATA": sentinel})
+        self.assertEqual(set(DatabaseProvider._pools), {"FULLDATA", "GSMDATA"})
+
+    def test_closeall_during_construction_retries_with_fresh_config(self):
+        self.write_config(body="[FULLDATA]\nhost = bir\n")
+        hosts: list[str] = []
+        instances: list[_FakePool] = []
+
+        def make_pool(**kwargs):
+            hosts.append(kwargs["host"])
+            if len(hosts) > 3:
+                raise AssertionError("closeall sonrası yeniden kurulum sınırı aşıldı")
+            pool = _FakePool()
+            instances.append(pool)
+            if len(hosts) == 1:
+                # Kurulum sürerken kapanış: ilk havuz saklanmamalı, yeni config okunmalı.
+                self.write_config(body="[FULLDATA]\nhost = iki\n")
+                DatabaseProvider.closeall()
+            return pool
+
+        with self._patch_pool(side_effect=make_pool):
+            pool = DatabaseProvider.get_pool("FULLDATA")
+
+        self.assertEqual(hosts, ["bir", "iki"])
+        self.assertEqual(len(instances), 2)
+        self.assertIs(DatabaseProvider._pools["FULLDATA"], pool)
+        self.assertEqual(instances[0].closed, 1)
+        self.assertEqual(instances[1].closed, 0)
 
 
 class TestGetConnection(_ProviderTestCase):

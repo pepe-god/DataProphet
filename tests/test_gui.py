@@ -132,44 +132,37 @@ class TestGuiBuild(GuiTestCase):
         self.assertTrue(app.search_button.enabled)
         self.assertTrue(app.family_button.enabled)
 
-    async def test_requested_limit_variants(self):
+    async def test_requested_limit_table(self):
         app = self.make_app()
-        self.assertEqual(app._requested_limit(), DEFAULT_RESULT_LIMIT)
-        app.limit_entry.value = "1000"
-        self.assertEqual(app._requested_limit(), 1000)
-        app.limit_entry.value = "sınırsız"
-        self.assertIsNone(app._requested_limit())
-        app.limit_entry.value = "unlimited"
-        self.assertIsNone(app._requested_limit())
-        app.limit_entry.value = "abc"
-        self.assertEqual(app._requested_limit(), DEFAULT_RESULT_LIMIT)
-        app.limit_entry.value = "0"
-        self.assertIsNone(app._requested_limit())
-
-    async def test_valid_limit_values_do_not_warn(self):
-        app = self.make_app()
-        for value in ("", "1000", "sınırsız", "unlimited", "0", "-5"):
-            app.limit_entry.value = value
-            app._requested_limit()
-        self.assertEqual(self.dialogs.messages, [])
-
-    async def test_turkish_limit_separators_normalize(self):
-        app = self.make_app()
-        for raw, expected in (
-            ("1.000", 1000),
-            ("1.000.000", 1_000_000),
-            ("1 000", 1000),
-            ("1\u00a0000", 1000),
+        warn = (
+            "warn",
+            "Geçersiz satır sınırı",
+            "Satır sınırı sayı değil; 500.000 kayıt uygulanacak.",
+        )
+        for raw, expected, warns in (
+            ("500000", 500_000, False),
+            ("1000", 1_000, False),
+            ("1.000", 1_000, False),
+            ("1.000.000", 1_000_000, False),
+            ("500 000", 500_000, False),
+            ("500\u00a0000", 500_000, False),
+            ("500\u202f000", 500_000, False),
+            ("+500", 500, False),
+            ("-5", None, False),
+            ("0", None, False),
+            ("", None, False),
+            ("sınırsız", None, False),
+            ("SINIRSIZ", None, False),
+            ("unlimited", None, False),
+            ("abc", DEFAULT_RESULT_LIMIT, True),
+            ("1.2", DEFAULT_RESULT_LIMIT, True),
+            ("1.5", DEFAULT_RESULT_LIMIT, True),
         ):
-            app.limit_entry.value = raw
-            self.assertEqual(app._requested_limit(), expected)
-        self.assertEqual(self.dialogs.messages, [])
-
-    async def test_decimal_like_limit_still_warns(self):
-        app = self.make_app()
-        app.limit_entry.value = "1.5"
-        self.assertEqual(app._requested_limit(), DEFAULT_RESULT_LIMIT)
-        self.assertEqual(self.dialogs.messages[0][:2], ("warn", "Geçersiz satır sınırı"))
+            with self.subTest(raw=raw):
+                before = len(self.dialogs.messages)
+                app.limit_entry.value = raw
+                self.assertEqual(app._requested_limit(), expected)
+                self.assertEqual(self.dialogs.messages[before:], [warn] if warns else [])
 
     async def test_keyboard_hints_rendered(self):
         app = self.make_app()

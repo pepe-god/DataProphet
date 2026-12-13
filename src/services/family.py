@@ -97,29 +97,38 @@ class FamilyService(BaseService):
         if not parent_tcs:
             return []
 
-        all_tcs = [tc for tc, _ in parent_tcs]
-
-        ph, ph_params = in_clause(all_tcs)
-        parent_data = self.execute_query(
+        # Ebeveynler tam satır olarak bir kez çekilir; ANNETC/BABATC zaten PERSON_SELECT içinde.
+        parent_ids = list(dict.fromkeys(tc for tc, _ in parent_tcs))
+        ph, ph_params = in_clause(parent_ids)
+        parent_rows = self.execute_query(
             "FULLDATA",
-            f"SELECT TC, ANNETC, BABATC FROM `109m` WHERE TC IN ({ph})",
+            f"{PERSON_SELECT} WHERE TC IN ({ph})",
             ph_params,
         )
-        parent_map: dict[str, dict] = {str(r["TC"]): r for r in parent_data}
-        for r in parent_data:
-            for gt_tc in [r["ANNETC"], r["BABATC"]]:
-                if is_valid_tc(gt_tc):
-                    all_tcs.append(gt_tc)
+        parent_map: dict[str, dict] = {str(r["TC"]): r for r in parent_rows}
 
-        ph2, ph2_params = in_clause(all_tcs)
-        res = self.execute_query(
-            "FULLDATA",
-            f"{PERSON_SELECT} WHERE TC IN ({ph2})",
-            ph2_params,
+        # Yalnız ebeveynlerde bulunmayan geçerli büyükanne/büyükbaba TC'leri ayrıca sorulur.
+        grandparent_ids = list(
+            dict.fromkeys(
+                str(gt_tc)
+                for r in parent_rows
+                for gt_tc in (r["ANNETC"], r["BABATC"])
+                if is_valid_tc(gt_tc) and str(gt_tc) not in parent_map
+            )
         )
+        rows = list(parent_rows)
+        if grandparent_ids:
+            ph2, ph2_params = in_clause(grandparent_ids)
+            rows.extend(
+                self.execute_query(
+                    "FULLDATA",
+                    f"{PERSON_SELECT} WHERE TC IN ({ph2})",
+                    ph2_params,
+                )
+            )
 
         person_map: dict[str, Person] = {}
-        for p in self._materialize(res):
+        for p in self._materialize(rows):
             person_map[p.TC] = p
 
         entries: list[tuple[str, Person]] = []
@@ -130,11 +139,10 @@ class FamilyService(BaseService):
             entries.append((label, p))
             logging.info(f"--- {label} bulundu")
 
-            if tc not in parent_map:
-                continue
+            parent = parent_map[tc]
             for gt_tc, gt_label in [
-                (parent_map[tc]["ANNETC"], f"Anneanne({label})"),
-                (parent_map[tc]["BABATC"], f"Dede({label})"),
+                (parent["ANNETC"], f"Anneanne({label})"),
+                (parent["BABATC"], f"Dede({label})"),
             ]:
                 if is_valid_tc(gt_tc) and gt_tc in person_map:
                     gp = person_map[gt_tc]

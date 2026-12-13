@@ -8,7 +8,10 @@ from ..utils import csv_cell, format_criteria, mask_value, unique_path, write_cs
 from .base import BaseService, QueryError, build_conditions
 
 __all__ = ["QueryError", "SearchService"]
-_SEARCH_FIELDS = frozenset(DB_FIELDS_LIST)
+# Satır başına yeniden hesaplanmasın: sütun sırası, SELECT listesi ve alan kümesi.
+_FIELDS = tuple(DB_FIELDS_LIST)
+_SELECT = ", ".join(_FIELDS)
+_SEARCH_FIELDS = frozenset(_FIELDS)
 
 
 class SearchService(BaseService):
@@ -32,7 +35,7 @@ class SearchService(BaseService):
         clauses, params = self._build_conditions(conditions)
 
         where = " AND ".join(clauses) if clauses else "1=1"
-        query = f"SELECT {', '.join(DB_FIELDS_LIST)} FROM `109m` WHERE {where}"
+        query = f"SELECT {_SELECT} FROM `109m` WHERE {where}"
         if limit is not None:
             query += " LIMIT %s"
             params = (*params, limit)
@@ -49,10 +52,13 @@ class SearchService(BaseService):
 
         def rows():
             nonlocal count
+            cell = csv_cell
+            fields = _FIELDS
             for batch in self.iter_query("FULLDATA", query, tuple(params)):
                 for row in batch:
                     count += 1
-                    yield [csv_cell(row.get(field, "")) for field in DB_FIELDS_LIST]
+                    get = row.get
+                    yield [cell(get(field, "")) for field in fields]
 
         def metadata():
             nonlocal duration
@@ -64,7 +70,7 @@ class SearchService(BaseService):
                 "sure": f"{duration:.2f}s",
             }
 
-        write_csv(filename, DB_FIELDS_LIST, rows(), metadata_factory=metadata)
+        write_csv(filename, list(_FIELDS), rows(), metadata_factory=metadata)
 
         logging.info(f"Sorgu tamamlandı. {count} kayıt bulundu. (Süre: {duration:.2f}s)")
         logging.info("--- Arama İşlemi Bitti ---")

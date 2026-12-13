@@ -2,6 +2,8 @@
 
 from collections.abc import Callable, Sequence
 
+from ..utils import in_clause
+
 GSM_SINGLE = "SELECT GSM FROM `140gsm` WHERE TC = %s"
 GSM_BATCH = "SELECT TC, GSM FROM `140gsm` WHERE TC IN ({})"
 
@@ -24,11 +26,13 @@ class GsmStore:
     def for_tcs(self, tcs: Sequence[str]) -> dict[str, list[str]]:
         if not tcs:
             return {}
-        placeholders = ",".join(["%s"] * len(tcs))
-        rows = self._run_query(GSM_BATCH.format(placeholders), tuple(tcs))
+        placeholders, params = in_clause(tcs)
+        rows = self._run_query(GSM_BATCH.format(placeholders), params)
         result: dict[str, list[str]] = {}
+        setdefault = result.setdefault
         for row in rows:
             tc = str(row["TC"])
-            if row.get("GSM"):
-                result.setdefault(tc, []).append(str(row["GSM"]))
+            gsm = row.get("GSM")
+            if gsm:
+                setdefault(tc, []).append(str(gsm))
         return result

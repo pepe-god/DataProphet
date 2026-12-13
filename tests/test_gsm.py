@@ -30,6 +30,7 @@ class TestGsmStore(unittest.TestCase):
             return [
                 {"TC": "1", "GSM": "555"},
                 {"TC": "1", "GSM": "556"},
+                {"TC": "1", "GSM": None},
                 {"TC": "2", "GSM": ""},
             ]
 
@@ -37,6 +38,16 @@ class TestGsmStore(unittest.TestCase):
         self.assertEqual(store.for_tcs(["1", "2"]), {"1": ["555", "556"]})
         self.assertEqual(calls[0][0], GSM_BATCH.format("%s,%s"))
         self.assertEqual(calls[0][1], ("1", "2"))
+
+    def test_for_tcs_single_tc_uses_single_placeholder(self):
+        calls = []
+
+        def run(query, params):
+            calls.append((query, params))
+            return [{"TC": "1", "GSM": "555"}]
+
+        self.assertEqual(GsmStore(run).for_tcs(["1"]), {"1": ["555"]})
+        self.assertEqual(calls[0][0], GSM_BATCH.format("%s"))
 
     def test_for_tcs_empty_skips_query(self):
         def run(query, params):

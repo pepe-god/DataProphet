@@ -8,8 +8,8 @@ from pathlib import Path
 _ADDRESS_PATTERN = re.compile(r"\s+(\S+\s+){2}\S+$")
 _UNSAFE_FILENAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 # CSV hücresinde formül olarak yorumlanabilecek başlangıç karakterleri
-# (clean_value boşlukları kırptığı için \t ve \r buraya ulaşamaz)
-_FORMULA_PREFIXES = ("=", "+", "-", "@")
+# (strip boşlukları kırptığı için \t ve \r buraya ulaşamaz)
+_FORMULA_CHARS = frozenset("=+-@")
 META_SUFFIX = ".meta.txt"
 
 
@@ -25,15 +25,6 @@ def clean_address(address: str | None) -> str:
     return _ADDRESS_PATTERN.sub("", address).strip()
 
 
-def clean_value(val: object) -> str:
-    """Boş, 'None' veya yalnızca 'YOK' kelimelerinden oluşan değeri boşa çevirir."""
-    s_val = str(val).strip()
-    # "YOK" içermeyen değerde all(...split()) boşuna liste üretir; önce alt dize bak.
-    if not s_val or s_val == "None" or ("YOK" in s_val and all(w == "YOK" for w in s_val.split())):
-        return ""
-    return s_val
-
-
 def mask_tc(tc: object) -> str:
     """Loglarda TC'yi maskeler: 191*****74."""
     text = str(tc or "")
@@ -41,9 +32,14 @@ def mask_tc(tc: object) -> str:
 
 
 def csv_cell(val: object) -> str:
-    """CSV hücresini temizler ve formül enjeksiyonunu etkisizleştirir."""
-    text = clean_value(val)
-    return f"'{text}" if text.startswith(_FORMULA_PREFIXES) else text
+    """Boş/'None'/'YOK' değerleri temizler ve formül enjeksiyonunu etkisizleştirir."""
+    text = str(val).strip()
+    if not text or text == "None":
+        return ""
+    if text == "YOK" or ("YOK" in text and all(w == "YOK" for w in text.split())):
+        return ""
+    # İlk karakter kontrolü startswith(tuple)'dan hızlı; text burada boş olamaz.
+    return f"'{text}" if text[0] in _FORMULA_CHARS else text
 
 
 def _open_owner_only(path: str | Path, flags: int) -> int:

@@ -106,6 +106,12 @@ class TestPersonToCsvRow(unittest.TestCase):
         row = Person(GSM="=555", GSM_LIST=["666"]).to_csv_row()
         self.assertEqual(row[_GSM_INDEX], "'=555 | 666")
 
+    def test_every_field_follows_family_fields_order(self):
+        # to_csv_row sırayı sabit kodlar; FAMILY_FIELDS değişirse bu test kırılır
+        values = {f.name: f"v-{f.name}" for f in fields(Person) if f.name != "GSM_LIST"}
+        row = Person(**values).to_csv_row("K")
+        self.assertEqual(row, ["K", *(f"v-{name}" for name in FAMILY_FIELDS)])
+
 
 class TestColumnConsistency(unittest.TestCase):
     def test_csv_row_starts_with_passed_category(self):

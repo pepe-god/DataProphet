@@ -1,16 +1,18 @@
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import datetime
 from itertools import chain
 from pathlib import Path
 
 from ..database import DatabaseProvider
 from ..paths import INDEX_DIR, ensure_index_dir
-from ..services.base import WHERE_PARENTS, BaseService, build_conditions, parent_criteria
+from ..services.base import BaseService, build_conditions, parent_criteria
 from ..services.gsm import GsmStore
 from ..utils import (
+    batched,
     csv_cell,
     format_criteria,
+    in_clause,
     is_valid_tc,
     safe_filename,
     unique_path,
@@ -61,6 +63,8 @@ CSV_HEADER_SEARCH = [
 CSV_HEADER_TREE = ["Kategori", *CSV_HEADER_SEARCH, "GSM"]
 # Akıtmalı aramada her `fetchmany` çağrısının satır sayısı.
 FETCH_BATCH = 5000
+# Tek `IN (...)` sorgusundaki TC sayısı; kalabalık ailelerde parametre listesini sınırlar.
+IN_CHUNK_SIZE = 500
 _SELECT = f"SELECT {', '.join(FIELDS)} FROM `101m`"
 _SEARCH_FIELD_VALUES = frozenset(SEARCH_FIELDS.values())
 
@@ -85,18 +89,39 @@ class Old101Service(BaseService):
         value = str(person.get(field) or "")
         return value if is_valid_tc(value) else ""
 
-    def _parent(self, person: dict, field: str) -> dict | None:
-        tc = self._parent_tc(person, field)
-        return self._person(tc) if tc else None
+    def _people_by_tc(self, tcs: Sequence[str]) -> dict[str, dict]:
+        """TC listesini parçalı `IN` sorgusuyla çekip TC -> kişi haritası döner."""
+        found: dict[str, dict] = {}
+        valid = [tc for tc in dict.fromkeys(tcs) if is_valid_tc(tc)]
+        for chunk in batched(valid, IN_CHUNK_SIZE):
+            placeholders, params = in_clause(chunk)
+            rows = self.execute_query(
+                self._main_section,
+                f"{_SELECT} WHERE TC IN ({placeholders})",
+                params,
+            )
+            for row in rows:
+                found.setdefault(str(row.get("TC") or ""), row)
+        return found
 
-    def _children(self, tc: str) -> list[dict]:
-        if not is_valid_tc(tc):
-            return []
-        return self.execute_query(
-            self._main_section,
-            f"{_SELECT} WHERE {WHERE_PARENTS}",
-            (tc, tc),
-        )
+    def _children_by_parent(self, tcs: Sequence[str]) -> dict[str, list[dict]]:
+        """Ebeveyn TC'lerinin çocuklarını tek sorguda ebeveyne göre gruplar."""
+        grouped: dict[str, list[dict]] = {}
+        valid = [tc for tc in dict.fromkeys(tcs) if is_valid_tc(tc)]
+        for chunk in batched(valid, IN_CHUNK_SIZE):
+            placeholders, params = in_clause(chunk)
+            rows = self.execute_query(
+                self._main_section,
+                f"{_SELECT} WHERE ANNETC IN ({placeholders}) OR BABATC IN ({placeholders})",
+                params * 2,
+            )
+            parents = set(chunk)
+            for row in rows:
+                # Eski tek-TC sorgusu satırı hem anne hem baba eşleşmesinde bir kez
+                # döndürürdü; küme birleşimi aynı davranışı korur.
+                for key in {str(row.get(f) or "") for f in ("ANNETC", "BABATC")} & parents:
+                    grouped.setdefault(key, []).append(row)
+        return grouped
 
     def _siblings(self, person: dict) -> list[dict]:
         criteria, params = parent_criteria(
@@ -111,10 +136,6 @@ class Old101Service(BaseService):
             f"{_SELECT} WHERE {criteria}",
             tuple(params),
         )
-
-    @staticmethod
-    def _gsm(tc: str, cache: GsmStore) -> str:
-        return ", ".join(cache.for_tc(tc)) or "Yok"
 
     @staticmethod
     def _cell(person: dict, category: str, gsm: str) -> list[str]:
@@ -132,8 +153,6 @@ class Old101Service(BaseService):
     def _relatives(self, main: dict) -> Iterator[tuple[dict, str]]:
         """Ana kaydın akrabalarını kategoriyle birlikte, tekrarsız üretir."""
         seen = {str(main.get("TC") or "")}
-        mother = self._parent(main, "ANNETC")
-        father = self._parent(main, "BABATC")
 
         def emit(person: dict, category: str) -> Iterator[tuple[dict, str]]:
             tc = str(person.get("TC") or "")
@@ -142,6 +161,20 @@ class Old101Service(BaseService):
             seen.add(tc)
             yield person, category
 
+        main_tc = str(main.get("TC") or "")
+        mother_tc = self._parent_tc(main, "ANNETC")
+        father_tc = self._parent_tc(main, "BABATC")
+        parents = self._people_by_tc([mother_tc, father_tc])
+        mother = parents.get(mother_tc) if mother_tc else None
+        father = parents.get(father_tc) if father_tc else None
+
+        grandparent_tcs = [
+            self._parent_tc(parent, field)
+            for parent in (mother, father)
+            if parent is not None
+            for field in ("ANNETC", "BABATC")
+        ]
+        grandparents = self._people_by_tc(grandparent_tcs)
         for parent, side in ((mother, "Anne"), (father, "Baba")):
             if parent is None:
                 continue
@@ -150,20 +183,31 @@ class Old101Service(BaseService):
                 ("ANNETC", f"Büyükanne ({side}'nin Anne)"),
                 ("BABATC", f"Büyükbaba ({side}'nin Baba)"),
             ):
-                grandparent = self._parent(parent, field)
+                grandparent = grandparents.get(self._parent_tc(parent, field))
                 if grandparent is not None:
                     yield from emit(grandparent, label)
 
-        for child in self._children(str(main.get("TC") or "")):
+        children = self._children_by_parent([main_tc]).get(main_tc, [])
+        grandchildren = self._children_by_parent([str(child.get("TC") or "") for child in children])
+        for child in children:
             yield from emit(child, "Çocuk")
-            for grandchild in self._children(str(child.get("TC") or "")):
+            for grandchild in grandchildren.get(str(child.get("TC") or ""), []):
                 yield from emit(grandchild, self._label(child, "'ın Çocuğu"))
 
-        for sibling in self._siblings(main):
+        siblings = self._siblings(main)
+        nieces = self._children_by_parent([str(sibling.get("TC") or "") for sibling in siblings])
+        grandnieces = self._children_by_parent(
+            [
+                str(niece.get("TC") or "")
+                for sibling in siblings
+                for niece in nieces.get(str(sibling.get("TC") or ""), [])
+            ]
+        )
+        for sibling in siblings:
             yield from emit(sibling, "Kardeşi")
-            for niece in self._children(str(sibling.get("TC") or "")):
+            for niece in nieces.get(str(sibling.get("TC") or ""), []):
                 yield from emit(niece, "Yeğeni")
-                for grandniece in self._children(str(niece.get("TC") or "")):
+                for grandniece in grandnieces.get(str(niece.get("TC") or ""), []):
                     yield from emit(grandniece, self._label(niece, "'ın Çocuğu"))
 
         uncles: list[str] = []
@@ -174,10 +218,18 @@ class Old101Service(BaseService):
                 yield from emit(uncle, label)
                 uncles.append(str(uncle.get("TC") or ""))
 
+        cousins = self._children_by_parent(uncles)
+        cousin_children = self._children_by_parent(
+            [
+                str(cousin.get("TC") or "")
+                for uncle_tc in uncles
+                for cousin in cousins.get(uncle_tc, [])
+            ]
+        )
         for uncle_tc in uncles:
-            for cousin in self._children(uncle_tc):
+            for cousin in cousins.get(uncle_tc, []):
                 yield from emit(cousin, "Kuzen")
-                for child in self._children(str(cousin.get("TC") or "")):
+                for child in cousin_children.get(str(cousin.get("TC") or ""), []):
                     yield from emit(child, self._label(cousin, "'ın Çocuğu"))
 
     def family_tree(self, tc: str) -> tuple[str, int]:
@@ -189,22 +241,21 @@ class Old101Service(BaseService):
         if main is None:
             return "Kayıt bulunamadı.", 0
 
+        entries = [(main, "Ana Kayıt"), *self._relatives(main)]
         gsm_cache = GsmStore(lambda query, params: self.execute_query("GSMDATA", query, params))
-        rows: list[list[str]] = []
+        gsm_map: dict[str, list[str]] = {}
+        tcs = [str(person.get("TC") or "") for person, _ in entries]
+        for chunk in batched([tc for tc in dict.fromkeys(tcs) if is_valid_tc(tc)], IN_CHUNK_SIZE):
+            gsm_map.update(gsm_cache.for_tcs(chunk))
 
-        def add(person: dict, category: str) -> None:
-            person_tc = str(person.get("TC") or "")
-            gsm = self._gsm(person_tc, gsm_cache) if is_valid_tc(person_tc) else "Yok"
-            rows.append(self._cell(person, category, gsm))
-
-        add(main, "Ana Kayıt")
-        for person, category in self._relatives(main):
-            add(person, category)
+        def gsm_text(person: dict) -> str:
+            return ", ".join(gsm_map.get(str(person.get("TC") or ""), [])) or "Yok"
 
         name = safe_filename(f"{main.get('ADI', '')}_{main.get('SOYADI', '')}")
         path = self._target(f"{name}.csv")
+        rows = (self._cell(person, category, gsm_text(person)) for person, category in entries)
         write_csv(path, CSV_HEADER_TREE, rows)
-        return f"Kaydedildi: {path}", len(rows)
+        return f"Kaydedildi: {path}", len(entries)
 
     def search(self, criteria: dict[str, str], limit: int | None = None) -> tuple[str, int, float]:
         """Kriterleri 101m'de arar, sonucu CSV'ye yazar; isteğe bağlı satır sınırı uygular."""

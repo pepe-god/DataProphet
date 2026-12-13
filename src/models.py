@@ -104,20 +104,38 @@ class Person:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Person:
+        # Sorgular yalnızca bilinen sütunları döndürür: filtre kopyası gerekmez
+        if _PERSON_FIELD_NAMES.issuperset(data):
+            return cls(**data)
         filtered_data = {k: v for k, v in data.items() if k in _PERSON_FIELD_NAMES}
         return cls(**filtered_data)
 
     def to_csv_row(self, category: str = "Veri") -> list[str]:
         # Çoklu GSM numaralarını birleştir
-        all_gsms = [self.GSM] if self.GSM else []
+        gsm = self.GSM
+        all_gsms = [gsm] if gsm else []
         if self.GSM_LIST:
-            all_gsms.extend([g for g in self.GSM_LIST if g != self.GSM])
-        gsm_str = " | ".join(all_gsms)
+            all_gsms.extend([g for g in self.GSM_LIST if g != gsm])
 
-        # Başlık sırasına göre hücreler; GSM birleşik değeri kullanır
-        row = [category]
-        for field in FAMILY_FIELDS:
-            row.append(gsm_str if field == "GSM" else getattr(self, field))
+        # Sıra FAMILY_FIELDS ile aynı tutulmalı (test bunu doğrular); GSM birleşik değer
+        row = [
+            category,
+            self.TC,
+            self.AD,
+            self.SOYAD,
+            " | ".join(all_gsms),
+            self.DOGUMTARIHI,
+            self.OLUMTARIHI,
+            self.DOGUMYERI,
+            self.MEMLEKETIL,
+            self.MEMLEKETILCE,
+            self.MEMLEKETKOY,
+            self.ADRESIL,
+            self.ADRESILCE,
+            self.GUNCELADRES,
+            self.MEDENIHAL,
+            self.CINSIYET,
+        ]
 
         # Temizle, sonra formül enjeksiyonunu etkisizleştir
         return [csv_cell(val) for val in row]

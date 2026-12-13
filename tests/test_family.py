@@ -263,10 +263,7 @@ class TestFetchAncestors(unittest.TestCase):
 
     def test_invalid_parent_tc_is_skipped(self):
         service = _FakeFamily()
-        service.full_queue = [
-            [_row(TC_FATHER)],
-            [_row(TC_FATHER, ad="BABA")],
-        ]
+        service.full_queue = [[_row(TC_FATHER, ad="BABA")]]
         main = Person(TC=TC_MAIN, ANNETC="ABC", BABATC=TC_FATHER)
 
         entries = service._fetch_ancestors(main)
@@ -285,8 +282,6 @@ class TestFetchAncestors(unittest.TestCase):
                 _row(TC_FATHER),
             ],
             [
-                _row(TC_MOTHER, cinsiyet="Kız"),
-                _row(TC_FATHER, ad="YENİ"),
                 _row(TC_GM, cinsiyet="Kız"),
                 _row(TC_GF),
             ],
@@ -309,69 +304,81 @@ class TestFetchAncestors(unittest.TestCase):
         self.assertEqual(entries[3][1].AD, "ÖNBELLEK")
         self.assertEqual(service.section_calls("ADRESSDATA")[0][2], (TC_MOTHER, TC_GM, TC_GF))
 
-    def test_parent_missing_from_person_map_is_skipped(self):
+    def test_parents_fetched_once_and_only_missing_grandparents_queried(self):
         service = _FakeFamily()
         service.full_queue = [
-            [_row(TC_MOTHER), _row(TC_FATHER)],
-            [_row(TC_FATHER, ad="BABA")],
+            [_row(TC_MOTHER, annetc=TC_GM, babatc=TC_GF), _row(TC_FATHER)],
+            [_row(TC_GM), _row(TC_GF)],
         ]
+        main = Person(TC=TC_MAIN, ANNETC=TC_MOTHER, BABATC=TC_FATHER)
+
+        service._fetch_ancestors(main)
+
+        full_calls = service.section_calls("FULLDATA")
+        self.assertEqual(len(full_calls), 2)
+        self.assertEqual(full_calls[0][1], f"{PERSON_SELECT} WHERE TC IN (%s,%s)")
+        self.assertEqual(full_calls[0][2], (TC_MOTHER, TC_FATHER))
+        self.assertEqual(full_calls[1][1], f"{PERSON_SELECT} WHERE TC IN (%s,%s)")
+        self.assertEqual(full_calls[1][2], (TC_GM, TC_GF))
+
+    def test_missing_parent_row_is_skipped(self):
+        service = _FakeFamily()
+        service.full_queue = [[_row(TC_FATHER, ad="BABA")]]
         main = Person(TC=TC_MAIN, ANNETC=TC_MOTHER, BABATC=TC_FATHER)
 
         entries = service._fetch_ancestors(main)
 
         self.assertEqual([label for label, _ in entries], ["Baba"])
+        self.assertEqual(entries[0][1].AD, "BABA")
 
-    def test_parent_missing_from_parent_data_has_no_grandparents(self):
+    def test_missing_parent_row_yields_no_grandparents(self):
         service = _FakeFamily()
-        service.full_queue = [
-            [_row(TC_MOTHER)],
-            [_row(TC_MOTHER), _row(TC_FATHER, ad="BABA")],
-        ]
+        service.full_queue = [[_row(TC_MOTHER)]]
         main = Person(TC=TC_MAIN, ANNETC=TC_MOTHER, BABATC=TC_FATHER)
 
         entries = service._fetch_ancestors(main)
 
-        self.assertEqual([label for label, _ in entries], ["Anne", "Baba"])
-        self.assertEqual(entries[1][1].AD, "BABA")
+        self.assertEqual([label for label, _ in entries], ["Anne"])
 
-    def test_parent_missing_from_parent_data_does_not_stop_later_parent(self):
+    def test_duplicate_tcs_are_deduplicated_in_in_clauses(self):
         service = _FakeFamily()
         service.full_queue = [
-            [_row(TC_FATHER)],
-            [_row(TC_MOTHER), _row(TC_FATHER, ad="BABA")],
+            [_row(TC_MOTHER, annetc=TC_GM, babatc=TC_GF)],
+            [_row(TC_GM), _row(TC_GF)],
         ]
-        main = Person(TC=TC_MAIN, ANNETC=TC_MOTHER, BABATC=TC_FATHER)
+        main = Person(TC=TC_MAIN, ANNETC=TC_MOTHER, BABATC=TC_MOTHER)
 
         entries = service._fetch_ancestors(main)
 
-        self.assertEqual([label for label, _ in entries], ["Anne", "Baba"])
-        self.assertEqual(entries[1][1].AD, "BABA")
+        self.assertEqual(
+            [label for label, _ in entries],
+            ["Anne", "Anneanne(Anne)", "Dede(Anne)", "Baba", "Anneanne(Baba)", "Dede(Baba)"],
+        )
+        full_calls = service.section_calls("FULLDATA")
+        self.assertEqual([c[2] for c in full_calls], [(TC_MOTHER,), (TC_GM, TC_GF)])
 
     def test_valid_grandparent_absent_from_person_map_is_skipped(self):
         service = _FakeFamily()
         service.full_queue = [
             [_row(TC_MOTHER, annetc=TC_GM)],
-            [_row(TC_MOTHER)],
+            [],
         ]
         main = Person(TC=TC_MAIN, ANNETC=TC_MOTHER)
 
         entries = service._fetch_ancestors(main)
 
         self.assertEqual([label for label, _ in entries], ["Anne"])
-        self.assertEqual(len(service.section_calls("FULLDATA")[1][2]), 2)
+        self.assertEqual(service.section_calls("FULLDATA")[1][2], (TC_GM,))
 
     def test_invalid_grandparent_tcs_are_not_queried(self):
         service = _FakeFamily()
-        service.full_queue = [
-            [_row(TC_MOTHER, annetc="ABC", babatc="")],
-            [_row(TC_MOTHER)],
-        ]
+        service.full_queue = [[_row(TC_MOTHER, annetc="ABC", babatc="")]]
         main = Person(TC=TC_MAIN, ANNETC=TC_MOTHER)
 
         entries = service._fetch_ancestors(main)
 
         self.assertEqual([label for label, _ in entries], ["Anne"])
-        self.assertEqual(service.section_calls("FULLDATA")[1][2], (TC_MOTHER,))
+        self.assertEqual(len(service.section_calls("FULLDATA")), 1)
 
 
 class TestGetChildrenByParents(unittest.TestCase):

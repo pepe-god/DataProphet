@@ -55,10 +55,11 @@ class DatabaseProvider:
     """Veritabanı bağlantı havuzlarını yöneten ortak sağlayıcı.
 
     Config ilk kullanımda bir kez yüklenir; yol değişikliği `closeall()` sonrası
-    geçerli olur. Tüm havuzlar tek kilitle korunur.
+    geçerli olur. Havuz sözlüğü tek kilitle korunur; kurulum bölüm kilidiyle yapılır.
     """
 
     _pools: ClassVar[dict[str, mysql.connector.pooling.MySQLConnectionPool]] = {}
+    _section_locks: ClassVar[dict[str, threading.Lock]] = {}
     _config: ClassVar[configparser.ConfigParser | None] = None
     _config_path: ClassVar[str | None] = None
     _lock: ClassVar[threading.Lock] = threading.Lock()
@@ -86,28 +87,47 @@ class DatabaseProvider:
 
     @classmethod
     def get_pool(cls, section: str) -> mysql.connector.pooling.MySQLConnectionPool:
-        """Bölüm için tekil havuzu döndürür."""
-        with cls._lock:
-            pool = cls._pools.get(section)
-            if pool is not None:
-                return pool
-            config, path = cls._load_locked()
-            if section not in config:
-                raise ConfigError(f"'{section}' bölümü yok: {path}")
-            db_params = _db_params(config, section)
-            try:
-                pool = mysql.connector.pooling.MySQLConnectionPool(
-                    pool_name=f"{section}_pool",
-                    pool_size=10,
-                    pool_reset_session=True,
-                    **db_params,
-                )
-            except Exception as e:
-                logging.exception(f"'{section}' havuzu oluşturulurken hata")
-                raise ConnectionError(f"'{section}' havuzu oluşturulamadı: {e}") from e
-            cls._pools[section] = pool
-            logging.info(f"'{section}' için bağlantı havuzu oluşturuldu.")
+        """Bölüm için tekil havuzu döndürür.
+
+        Kurulum (yavaş, ağa çıkar) yalnız aynı bölüm için kilitlenir; farklı
+        bölümler paralel kurulur. closeall() kurulum sırasında çalışırsa eski
+        config ile kurulan havuz kapatılıp güncel config ile yeniden denenir.
+        """
+        pool = cls._pools.get(section)
+        if pool is not None:
             return pool
+        with cls._lock:
+            lock = cls._section_locks.get(section)
+            if lock is None:
+                lock = cls._section_locks.setdefault(section, threading.Lock())
+        with lock:
+            while True:
+                with cls._lock:
+                    pool = cls._pools.get(section)
+                    if pool is not None:
+                        return pool
+                    config, path = cls._load_locked()
+                    if section not in config:
+                        raise ConfigError(f"'{section}' bölümü yok: {path}")
+                db_params = _db_params(config, section)
+                try:
+                    created = mysql.connector.pooling.MySQLConnectionPool(
+                        pool_name=f"{section}_pool",
+                        pool_size=10,
+                        pool_reset_session=True,
+                        **db_params,
+                    )
+                except Exception as e:
+                    logging.exception(f"'{section}' havuzu oluşturulurken hata")
+                    raise ConnectionError(f"'{section}' havuzu oluşturulamadı: {e}") from e
+                with cls._lock:
+                    if cls._config is config:
+                        cls._pools[section] = created
+                        logging.info(f"'{section}' için bağlantı havuzu oluşturuldu.")
+                        return created
+                # closeall() kurulum sırasında çalıştı: eski havuzu kapat, yeniden dene.
+                with contextlib.suppress(Exception):
+                    _close_pool(created)
 
     @classmethod
     def get_connection(cls, section: str):

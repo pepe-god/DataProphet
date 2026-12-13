@@ -166,7 +166,7 @@ class BaseApp:
 
     def _finish_job(self) -> bool:
         """Aktif iş sayısını azaltır; son iş bittiyse True döner."""
-        self._active_jobs = max(0, getattr(self, "_active_jobs", 0) - 1)
+        self._active_jobs = max(0, self._active_jobs - 1)
         finished = self._active_jobs == 0
         if finished and not self._closed:
             self._set_idle()
@@ -176,10 +176,12 @@ class BaseApp:
         """Alan yoksa veya sınırsız seçildiyse None döner."""
         entry = self.limit_entry
         raw = entry.value.strip() if entry is not None else ""
-        if not raw or raw.lower() in {"sınırsız", "unlimited"}:
+        if not raw or raw.lower() in {"sınırsız", "sinirsiz", "unlimited"}:
             return None
         normalized = raw.translate(_LIMIT_STRIP_TRANS)
-        normalized = raw if not _LIMIT_RE.fullmatch(normalized) else normalized.replace(".", "")
+        # Binlik ayraçlı biçimde noktaları at; eşleşmezse int() hata verip uyarıya düşer.
+        if _LIMIT_RE.fullmatch(normalized):
+            normalized = normalized.replace(".", "")
         try:
             limit = int(normalized)
         except ValueError:

@@ -96,6 +96,8 @@ class TestSearchQueryBuilding(unittest.TestCase):
     def test_selects_all_declared_fields_from_table(self):
         _, _, query, _ = self._run({})
         self.assertTrue(query.startswith(f"SELECT {', '.join(HEADER)} FROM `109m` WHERE"))
+        select = query[len("SELECT ") :].split(" FROM `109m`", 1)[0]
+        self.assertEqual(select.split(", "), HEADER)
 
 
 class TestSearchOutput(unittest.TestCase):
@@ -141,6 +143,16 @@ class TestSearchOutput(unittest.TestCase):
     def test_duration_is_non_negative(self):
         _, _, duration = self._search([[{"TC": "1"}]])
         self.assertGreaterEqual(duration, 0.0)
+
+    def test_row_cells_follow_declared_column_order(self):
+        values = {field: f"v{i}" for i, field in enumerate(HEADER)}
+        row = dict(reversed(list(values.items())))
+        path, _, _ = self._search([[row]])
+        with open(path, encoding="utf-8", newline="") as f:
+            rows = list(csv.reader(f))
+        expected = [values[field] for field in HEADER]
+        self.assertEqual(rows[0], HEADER)
+        self.assertEqual(rows[1], expected)
 
     def test_duration_is_end_minus_start(self):
         with tempfile.TemporaryDirectory() as tmp, patched_search(tmp) as patched:
