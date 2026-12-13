@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -49,6 +50,7 @@ EXCLUDES = (
 def main() -> None:
     import nicegui
 
+    started = time.monotonic()
     BUILD.mkdir(exist_ok=True)
     command = [
         sys.executable,
@@ -84,7 +86,8 @@ def main() -> None:
         shutil.copyfile(ROOT / "config.ini.example", config)
     if os.name == "posix":
         config.chmod(0o600)
-    print(f"Hazır: {target}")
+    size_mb = sum(f.stat().st_size for f in target.rglob("*") if f.is_file()) / (1024 * 1024)
+    print(f"Hazır: {target} ({size_mb:.0f} MB, {time.monotonic() - started:.1f} sn)")
 
 
 if __name__ == "__main__":
