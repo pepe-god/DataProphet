@@ -414,7 +414,7 @@ class DataProphetApp(BaseApp):
         self.dark_mode = ui.dark_mode(value=False)
         with ui.page_sticky(position="bottom-right", x_offset=18, y_offset=18):
             ui.button(icon="dark_mode", on_click=self.dark_mode.toggle).props(
-                "round unelevated color=primary"
+                'round unelevated color=primary aria-label="Koyu tema"'
             ).tooltip("Koyu tema")
 
     def _build_old101_panel(self) -> None:
