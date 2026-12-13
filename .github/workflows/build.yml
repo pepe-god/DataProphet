@@ -17,10 +17,16 @@ jobs:
         include:
           - os: ubuntu-22.04
             artifact: DataProphet-linux-x64
+            package: DataProphet-linux-x64.tar.zst
+            format: zst
           - os: windows-latest
             artifact: DataProphet-windows-x64
+            package: DataProphet-windows-x64.7z
+            format: 7z
           - os: macos-latest
             artifact: DataProphet-macos
+            package: DataProphet-macos.tar.zst
+            format: zst
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -36,8 +42,13 @@ jobs:
         run: uv sync --frozen
       - name: Derle
         run: uv run python dev/build_exe.py
+      - name: Paketle
+        env:
+          PACKAGE_NAME: ${{ matrix.package }}
+          PACKAGE_FORMAT: ${{ matrix.format }}
+        run: uv run python dev/package_exe.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}
-          path: dist/DataProphet
+          path: release/${{ matrix.package }}
           if-no-files-found: error

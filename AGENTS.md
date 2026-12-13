@@ -67,7 +67,7 @@ uv run python -m coverage report --fail-under=90
 - `src/old101/service.py`, `ui.py` — 101 servisi ve ana uygulamaya gömülen paneli.
 - `tests/` — 10 test modülü; `tests/__init__.py` canlı-test kapısı.
 - `dev/scripts/mariadb-local.sh` (dev-only), `dev/build_exe.py` + `dev/entry_data.py` (PyInstaller).
-- `pyproject.toml` — bağımlılıklar, console scripts, coverage/ty; `config.ini.example`; `.github/workflows/ci.yml`; `.github/workflows/build.yml` (Linux/Windows/macOS PyInstaller matrisi); `README.md` (son kullanıcı için kısa).
+- `pyproject.toml` — bağımlılıklar, console scripts, coverage/ty; `config.ini.example`; `.github/workflows/ci.yml`; `.github/workflows/build.yml` (Linux/Windows/macOS PyInstaller matrisi; Linux/macOS `.tar.zst`, Windows `.7z`); `README.md` (son kullanıcı için kısa).
 
 ## Runtime/Tooling Preferences
 

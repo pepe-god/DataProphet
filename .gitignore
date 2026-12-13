@@ -33,3 +33,4 @@ htmlcov/
 coverage.xml
 dist/
 build/
+release/
