@@ -44,17 +44,12 @@ def _saved_path(message: str) -> str | None:
     return message[len(prefix) :] if message.startswith(prefix) else None
 
 
-def _has_section(name: str) -> bool:
-    """Config bölümü ve database değeri varsa True; eksik/bozuk config'de çökmeden False."""
-    try:
-        return DatabaseProvider.has_database(name)
-    except ConfigError:
-        return False
-
-
 def _config_availability() -> dict[str, bool]:
-    """Ana ve opsiyonel veri bölümlerinin config'de tanımlı olup olmadığını döner."""
-    return {name: _has_section(name) for name in DATA_SECTIONS}
+    """Ana ve opsiyonel veri bölümlerinin config'de kullanılabilir olup olmadığını döner."""
+    try:
+        return {name: DatabaseProvider.has_database(name) for name in DATA_SECTIONS}
+    except ConfigError:
+        return dict.fromkeys(DATA_SECTIONS, False)
 
 
 def _friendly_error(exc: Exception, action: str) -> str:

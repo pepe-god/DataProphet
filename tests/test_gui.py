@@ -22,7 +22,6 @@ from src.gui import (
     DataProphetApp,
     _config_availability,
     _friendly_error,
-    _has_section,
 )
 from src.models import SEARCH_FIELDS_MAP
 from src.old101.service import SEARCH_FIELDS as DATA101M_SEARCH_FIELDS
@@ -402,16 +401,16 @@ class TestDataAvailability(unittest.TestCase):
             "GSMDATA": True,
             "ADRESSDATA": False,
         }
-        with patch("src.gui._has_section", side_effect=expected.get) as has_section:
+        with patch("src.gui.DatabaseProvider.has_database", side_effect=expected.get) as has_db:
             self.assertEqual(_config_availability(), expected)
         self.assertEqual(
-            [call.args[0] for call in has_section.call_args_list],
+            [call.args[0] for call in has_db.call_args_list],
             list(DATA_SECTIONS),
         )
 
-    def test_config_error_is_not_available(self):
+    def test_config_error_means_no_data(self):
         with patch("src.gui.DatabaseProvider.has_database", side_effect=ConfigError("yok")):
-            self.assertFalse(_has_section("data109m"))
+            self.assertEqual(_config_availability(), dict.fromkeys(DATA_SECTIONS, False))
 
 
 class TestSearchClick(GuiTestCase):
