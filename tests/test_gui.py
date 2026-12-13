@@ -240,6 +240,10 @@ class TestAvailabilityUi(GuiTestCase):
         self.assertTrue(any("109m bölümü tanımlı değil" in text for text in labels))
         self.assertTrue(any("GSM verisi yok" in text for text in labels))
 
+    async def test_full_availability_has_no_status_warning(self):
+        app = self.make_app(old101=True)
+        self.assertFalse(any("Veri durumu:" in text for text in self._labels(app)))
+
     async def test_only_109m_hides_101_and_keeps_main_tabs(self):
         app = self.make_app()
         self.assertIsNone(app.old101_app)
