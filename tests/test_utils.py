@@ -2,11 +2,15 @@ import contextlib
 import os
 import stat
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from src.utils import (
+    META_SUFFIX,
+    PART_SUFFIX,
+    STALE_PART_AGE_SECONDS,
     cleanup_index,
     coerce_ints,
     csv_cell,
@@ -18,6 +22,7 @@ from src.utils import (
     search_metadata,
     unique_path,
     write_csv,
+    write_metadata,
 )
 
 
@@ -151,6 +156,15 @@ class TestUniquePath(unittest.TestCase):
         target = self.dir / "x.csv"
         self.assertEqual(unique_path(target), target)
 
+    def test_non_posix_branch_does_not_use_fchmod(self):
+        with (
+            mock.patch("src.utils._IS_POSIX", False),
+            mock.patch("src.utils.os.fchmod") as fchmod,
+        ):
+            target = unique_path(self.dir / "x.csv")
+        self.assertTrue(target.exists())
+        fchmod.assert_not_called()
+
     def test_collision_adds_suffix(self):
         target = self.dir / "x.csv"
         target.write_text("ilk", encoding="utf-8")
@@ -158,6 +172,26 @@ class TestUniquePath(unittest.TestCase):
 
         (self.dir / "x_2.csv").write_text("ikinci", encoding="utf-8")
         self.assertEqual(unique_path(target), self.dir / "x_3.csv")
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "symlink desteklenmiyor")
+    def test_symlink_collision_is_not_followed(self):
+        victim = self.dir / "hedef.csv"
+        victim.write_text("dokunma", encoding="utf-8")
+        target = self.dir / "x.csv"
+        os.symlink(victim, target)
+
+        reserved = unique_path(target)
+
+        self.assertEqual(reserved, self.dir / "x_2.csv")
+        self.assertTrue(reserved.exists())
+        self.assertEqual(victim.read_text(encoding="utf-8"), "dokunma")
+
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "O_NOFOLLOW desteklenmiyor")
+    def test_owner_only_open_uses_no_follow_flag(self):
+        with mock.patch("src.utils.os.open", wraps=os.open) as open_mock:
+            unique_path(self.dir / "x.csv")
+        flags = open_mock.call_args.args[1]
+        self.assertTrue(flags & os.O_NOFOLLOW)
 
     def test_suffix_is_appended_to_stem_not_last_component(self):
         target = self.dir / "x.tar.gz"
@@ -268,6 +302,7 @@ class TestWriteCsv(unittest.TestCase):
         meta = Path(str(self.path) + ".meta.txt")
         self.assertEqual(meta.read_text(encoding="utf-8"), "k\tv\n")
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(meta.stat().st_mode), 0o600)
         self.assertFalse(self.path.with_name(f"{self.path.name}.part").exists())
 
     def test_metadata_factory_sees_all_rows(self):
@@ -322,13 +357,125 @@ class TestWriteCsv(unittest.TestCase):
         self.assertFalse(stale.exists())
         self.assertFalse(self.path.with_name(f"{self.path.name}.part").exists())
 
+    def test_fchmod_failure_leaves_no_partial_output(self):
+        with (
+            mock.patch("src.utils.os.fchmod", side_effect=OSError("izinsiz")),
+            self.assertRaisesRegex(OSError, "izinsiz"),
+        ):
+            write_csv(self.path, ["h"], [["a"]])
+        self.assertFalse(self.path.exists())
+        self.assertFalse(Path(f"{self.path}.meta.txt").exists())
+        self.assertFalse(self.path.with_name(f"{self.path.name}.part").exists())
+
+    def test_csv_temp_is_random_part_and_owner_only(self):
+        seen: list[Path] = []
+        real_replace = os.replace
+
+        def capture(src, dst):
+            source = Path(src)
+            seen.append(source)
+            self.assertEqual(stat.S_IMODE(source.stat().st_mode), 0o600)
+            self.assertTrue(source.name.endswith(PART_SUFFIX))
+            return real_replace(src, dst)
+
+        with mock.patch("src.utils.os.replace", side_effect=capture):
+            write_csv(self.path, ["h"], [["a"]])
+
+        self.assertEqual(len(seen), 1)
+        self.assertNotEqual(seen[0].name, f"{self.path.name}{PART_SUFFIX}")
+        self.assertEqual(list(self.path.parent.glob(f"*{PART_SUFFIX}")), [])
+
+    def test_interrupted_metadata_write_keeps_csv_and_removes_sidecar(self):
+        stale = Path(f"{self.path}{META_SUFFIX}")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text("eski meta", encoding="utf-8")
+
+        class BrokenMetadata(dict):
+            def items(self):
+                yield ("k", "v")
+                raise OSError("disk doldu")
+
+        with self.assertLogs(level="WARNING") as logs:
+            result = write_csv(self.path, ["h"], [["a"]], metadata=BrokenMetadata(k="v"))
+        self.assertEqual(result, str(self.path))
+        self.assertEqual(self.path.read_text(encoding="utf-8").splitlines(), ["h", "a"])
+        self.assertFalse(stale.exists())
+        self.assertEqual(list(self.path.parent.glob(f"*{PART_SUFFIX}")), [])
+        self.assertIn("Metadata yazılamadı", "\n".join(logs.output))
+
+    def test_metadata_replace_failure_keeps_csv_and_removes_temp(self):
+        real_replace = os.replace
+
+        def fail_metadata_replace(src, dst):
+            if str(dst).endswith(META_SUFFIX):
+                raise OSError("yayınlanamadı")
+            return real_replace(src, dst)
+
+        with (
+            mock.patch("src.utils.os.replace", side_effect=fail_metadata_replace),
+            self.assertLogs(level="WARNING"),
+        ):
+            result = write_csv(self.path, ["h"], [["a"]], metadata={"k": "v"})
+        self.assertEqual(result, str(self.path))
+        self.assertTrue(self.path.exists())
+        self.assertFalse(Path(f"{self.path}{META_SUFFIX}").exists())
+        self.assertEqual(list(self.path.parent.glob(f"*{PART_SUFFIX}")), [])
+
+
+class TestWriteMetadata(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+        self.csv = self.dir / "x.csv"
+        self.csv.write_text("h\na\n", encoding="utf-8")
+        self.meta = Path(f"{self.csv}{META_SUFFIX}")
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "symlink desteklenmiyor")
+    def test_existing_symlink_is_replaced_not_followed(self):
+        target = self.dir / "hedef.txt"
+        target.write_text("dokunma", encoding="utf-8")
+        os.symlink(target, self.meta)
+        write_metadata(self.csv, {"k": "v"})
+        self.assertFalse(self.meta.is_symlink())
+        self.assertEqual(self.meta.read_text(encoding="utf-8"), "k\tv\n")
+        self.assertEqual(target.read_text(encoding="utf-8"), "dokunma")
+
+    def test_temp_is_random_part_and_owner_only(self):
+        seen: list[Path] = []
+        real_replace = os.replace
+
+        def capture(src, dst):
+            source = Path(src)
+            seen.append(source)
+            self.assertEqual(source.parent, self.dir)
+            self.assertEqual(stat.S_IMODE(source.stat().st_mode), 0o600)
+            self.assertTrue(source.name.endswith(PART_SUFFIX))
+            return real_replace(src, dst)
+
+        with mock.patch("src.utils.os.replace", side_effect=capture):
+            write_metadata(self.csv, {"k": "v"})
+
+        self.assertEqual(len(seen), 1)
+        self.assertNotEqual(seen[0].name, f"{self.meta.name}{PART_SUFFIX}")
+        self.assertEqual(list(self.dir.glob(f"*{PART_SUFFIX}")), [])
+
+    def test_failed_replace_removes_temp(self):
+        with (
+            mock.patch("src.utils.os.replace", side_effect=OSError("yayınlanamadı")),
+            self.assertRaises(OSError),
+        ):
+            write_metadata(self.csv, {"k": "v"})
+        self.assertFalse(self.meta.exists())
+        self.assertEqual(list(self.dir.glob(f"*{PART_SUFFIX}")), [])
+
 
 class TestCleanupIndex(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.dir = Path(self._tmp.name)
-        self.now = 1_000_000.0
+        self.now = time.time()
 
     def touch(self, name: str, age_seconds: float) -> Path:
         path = self.dir / name
@@ -380,6 +527,30 @@ class TestCleanupIndex(unittest.TestCase):
         old = self.touch("eski.csv", 100 * 86400)
         self.assertEqual(cleanup_index(self.dir), [])
         self.assertTrue(old.exists())
+
+    def test_recent_part_is_kept(self):
+        recent = self.touch("x.csv.abc.part", 10)
+        self.assertEqual(cleanup_index(self.dir), [])
+        self.assertTrue(recent.exists())
+
+    def test_stale_part_is_removed(self):
+        old = self.touch("x.csv.abc.part", STALE_PART_AGE_SECONDS + 60)
+        self.assertEqual(cleanup_index(self.dir), [old])
+        self.assertFalse(old.exists())
+
+    def test_stale_part_unlink_failure_is_suppressed(self):
+        old = self.touch("x.csv.abc.part", STALE_PART_AGE_SECONDS + 60)
+        with mock.patch.object(Path, "unlink", side_effect=OSError("izin yok")):
+            removed = cleanup_index(self.dir)
+        self.assertEqual(removed, [])
+        self.assertTrue(old.exists())
+
+    def test_unlink_failure_is_suppressed_and_meta_remains(self):
+        orphan = self.touch("eski.csv.meta.txt", 10)
+        with mock.patch.object(Path, "unlink", side_effect=OSError("izin yok")):
+            removed = cleanup_index(self.dir)
+        self.assertEqual(removed, [])
+        self.assertTrue(orphan.exists())
 
     def test_meta_kept_when_csv_name_is_directory(self):
         (self.dir / "dosya.csv").mkdir()

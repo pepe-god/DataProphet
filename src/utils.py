@@ -3,9 +3,12 @@ import csv
 import logging
 import os
 import re
+import tempfile
+import time
 from collections.abc import Callable, Container, Iterable, Sequence
 from datetime import datetime
 from pathlib import Path
+from typing import TextIO
 
 _UNSAFE_FILENAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 # CSV hücresinde formül olarak yorumlanabilecek başlangıç karakterleri
@@ -13,6 +16,10 @@ _UNSAFE_FILENAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 _FORMULA_CHARS = frozenset("=+-@")
 META_SUFFIX = ".meta.txt"
 PART_SUFFIX = ".part"
+# Yarım kalmış `.part` dosyaları bu yaştan sonra temizlenir; daha yeni olanlar
+# çalışan bir işin geçici çıktısı olabilir.
+STALE_PART_AGE_SECONDS = 24 * 60 * 60
+_IS_POSIX = os.name == "posix"
 
 
 def is_valid_tc(tc: str | None) -> bool:
@@ -40,15 +47,41 @@ def csv_cell(val: object) -> str:
     return f"'{text}" if text[0] in _FORMULA_CHARS else text
 
 
-def _open_owner_only(path: str | Path, flags: int) -> int:
-    """Dosyayı 0600 açar; umask ne olursa olsun izni sabitler."""
-    fd = os.open(path, flags, 0o600)
-    try:
+def _set_owner_only(fd: int) -> None:
+    """POSIX'te açık dosyanın iznini 0600'e sabitler."""
+    if _IS_POSIX:
         os.fchmod(fd, 0o600)
+
+
+def _open_owner_only(path: str | Path, flags: int) -> int:
+    """Dosyayı 0600 açar; POSIX'te izni umask ne olursa olsun sabitler."""
+    fd = os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        _set_owner_only(fd)
     except OSError:
         os.close(fd)
         raise
     return fd
+
+
+def _write_temp_file(target: Path, write: Callable[[TextIO], None]) -> Path:
+    """Hedefin yanında 0600, öngörülemeyen `.part` dosyasına yazar; yayımlamaz."""
+    fd, name = tempfile.mkstemp(prefix=f"{target.name}.", suffix=PART_SUFFIX, dir=target.parent)
+    temp = Path(name)
+    handle: TextIO | None = None
+    try:
+        _set_owner_only(fd)
+        handle = os.fdopen(fd, "w", encoding="utf-8", newline="")
+        with handle:
+            write(handle)
+    except BaseException:
+        if handle is None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        with contextlib.suppress(OSError):
+            temp.unlink()
+        raise
+    return temp
 
 
 def safe_filename(name: str) -> str:
@@ -132,12 +165,20 @@ def search_metadata(
 
 
 def write_metadata(filename: str | Path, metadata: dict) -> None:
-    """Metadata'yı CSV'nin yanına `k\\tv` satırlarıyla yazar."""
-    meta_path = Path(f"{filename}.meta.txt")
-    fd = _open_owner_only(meta_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
-    with os.fdopen(fd, "w", encoding="utf-8") as meta:
+    """Metadata'yı CSV'nin yanına `k\\tv` satırlarıyla atomik olarak yazar."""
+    meta_path = Path(f"{filename}{META_SUFFIX}")
+
+    def write(handle: TextIO) -> None:
         for key, value in metadata.items():
-            meta.write(f"{key}\t{value}\n")
+            handle.write(f"{key}\t{value}\n")
+
+    temp = _write_temp_file(meta_path, write)
+    try:
+        os.replace(temp, meta_path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            temp.unlink()
+        raise
 
 
 def write_csv(
@@ -151,26 +192,29 @@ def write_csv(
     """CSV'yi 0600 açıp akıtarak yazar; yarım içerik yayımlamaz.
 
     Veri satırları `.part` dosyasına yazılır ve ancak tamamlanınca son ada
-    taşınır. Metadata yazılamazsa CSV korunur; metadata bilgi dosyasıdır.
+    taşınır. Metadata da aynı biçimde atomik yazılır; yazılamazsa CSV korunur.
     """
-    # shortcut: son ad `unique_path` ile önceden ayrıldığı için iş sürerken ve
-    # çökme sonrası 0 bayt görünür; yaşlı `.part`/CSV çiftlerini temizlemek
-    # gerekirse mtime kontrolüyle sil.
+    # son ad `unique_path` ile önceden ayrıldığı için iş sürerken ve çökme
+    # sonrası 0 bayt görünür; eski `.part` artıkları cleanup_index tarafından
+    # mtime kontrolüyle temizlenir.
     path = Path(filename)
-    part = path.with_name(f"{path.name}{PART_SUFFIX}")
-    meta_path = Path(f"{path}.meta.txt")
+    meta_path = Path(f"{path}{META_SUFFIX}")
     path.parent.mkdir(parents=True, exist_ok=True)
+
+    def write(handle: TextIO) -> None:
+        writer = csv.writer(handle)
+        writer.writerow(header)
+        writer.writerows(rows)
+
+    part: Path | None = None
     try:
-        fd = _open_owner_only(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-            writer = csv.writer(handle)
-            writer.writerow(header)
-            writer.writerows(rows)
+        part = _write_temp_file(path, write)
         os.replace(part, path)
     except BaseException:
         for stray in (part, path, meta_path):
-            with contextlib.suppress(OSError):
-                stray.unlink()
+            if stray is not None:
+                with contextlib.suppress(OSError):
+                    stray.unlink()
         raise
 
     try:
@@ -193,19 +237,33 @@ def _unlink(path: Path) -> Path | None:
 
 
 def cleanup_index(index_dir: Path) -> list[Path]:
-    """Eşleşen CSV'si olmayan `.meta.txt` dosyalarını siler; silinenleri döner.
+    """Eşleşen CSV'si olmayan `.meta.txt` ve eski `.part` dosyalarını siler.
 
     Uygulama açılışında çağrılır; tamamlanmış CSV'lere ve çalışan işlerin çıktısına
-    dokunmaz.
+    dokunmaz. `.part` dosyaları yalnız mtime'ı `STALE_PART_AGE_SECONDS`'tan eskiyse
+    silinir.
     """
     index_dir = Path(index_dir)
     if not index_dir.is_dir():
         return []
+    cutoff = time.time() - STALE_PART_AGE_SECONDS
     with os.scandir(index_dir) as it:
         entries = list(it)
     removed: list[Path] = []
     for entry in entries:
-        if not entry.is_file() or not entry.name.endswith(META_SUFFIX):
+        if not entry.is_file():
+            continue
+        if entry.name.endswith(PART_SUFFIX):
+            try:
+                stale = entry.stat().st_mtime < cutoff
+            except OSError:
+                continue
+            if stale:
+                deleted = _unlink(Path(entry.path))
+                if deleted is not None:
+                    removed.append(deleted)
+            continue
+        if not entry.name.endswith(META_SUFFIX):
             continue
         # Meta yalnız CSV son ada taşındıktan sonra yazılır; silmeden önce CSV'yi
         # yeniden kontrol et, çünkü başka süreç tarama sırasında yazmış olabilir.

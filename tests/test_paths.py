@@ -91,11 +91,43 @@ class TestEnsureIndexDir(unittest.TestCase):
     def test_returns_the_configured_index_dir(self):
         self.assertIs(paths.ensure_index_dir(), self.target)
 
-    def test_chmod_failure_is_suppressed(self):
-        with mock.patch.object(Path, "chmod", side_effect=OSError("izinsiz")):
+    def test_existing_looser_directory_is_tightened(self):
+        self.target.mkdir()
+        self.target.chmod(0o755)
+        paths.ensure_index_dir()
+        self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o700)
+
+    def test_chmod_failure_propagates(self):
+        with (
+            mock.patch.object(Path, "chmod", side_effect=OSError("izinsiz")),
+            self.assertRaises(OSError),
+        ):
+            paths.ensure_index_dir()
+
+    def test_permission_verification_failure_propagates(self):
+        self.target.mkdir()
+        self.target.chmod(0o755)
+        with (
+            mock.patch.object(Path, "chmod"),
+            self.assertRaises(PermissionError),
+        ):
+            paths.ensure_index_dir()
+
+    def test_non_posix_branch_does_not_enforce_modes(self):
+        with (
+            mock.patch.object(paths, "_IS_POSIX", False),
+            mock.patch.object(Path, "chmod") as chmod,
+        ):
             result = paths.ensure_index_dir()
         self.assertEqual(result, self.target)
         self.assertTrue(self.target.is_dir())
+        chmod.assert_not_called()
+
+    def test_repeated_calls_retighten_directory(self):
+        paths.ensure_index_dir()
+        self.target.chmod(0o755)
+        self.assertEqual(paths.ensure_index_dir(), self.target)
+        self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o700)
 
     def test_existing_directory_is_reused(self):
         self.target.mkdir()
