@@ -61,7 +61,7 @@ def get_ui_port(key: str, default: int) -> int:
 
 
 def _close_pool(pool: object) -> None:
-    """mysql-connector havuzu `closeall()` sunmaz; çağrılabilir closer kullanılır."""
+    """`closeall()` varsa onu, yoksa eski `_remove_connections()` yöntemini çağırır."""
     closer = getattr(pool, "closeall", None)
     if not callable(closer):
         closer = getattr(pool, "_remove_connections", None)
@@ -97,11 +97,6 @@ class DatabaseProvider:
     def _get_config(cls) -> tuple[configparser.ConfigParser, str]:
         with cls._lock:
             return cls._load_locked()
-
-    @classmethod
-    def has_section(cls, section: str) -> bool:
-        config, _ = cls._get_config()
-        return section in config
 
     @classmethod
     def has_database(cls, section: str) -> bool:

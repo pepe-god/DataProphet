@@ -4,6 +4,7 @@ import logging
 import os
 import re
 from collections.abc import Callable, Container, Iterable, Sequence
+from datetime import datetime
 from pathlib import Path
 
 _UNSAFE_FILENAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
@@ -112,6 +113,22 @@ def format_criteria(conditions: dict[str, str], *, allowed: Container[str] | Non
         else ((key, value) for key, value in conditions.items() if key in allowed)
     )
     return ", ".join(f"{key}={mask_value(key, value)}" for key, value in items if value) or "yok"
+
+
+def search_metadata(
+    conditions: dict[str, str],
+    *,
+    allowed: Container[str] | None,
+    count: int,
+    duration: float,
+) -> dict[str, str]:
+    """Arama çıktısının `.meta.txt` içeriğini ortak biçimde üretir."""
+    return {
+        "tarih": datetime.now().isoformat(timespec="seconds"),
+        "kriter": format_criteria(conditions, allowed=allowed),
+        "satir": str(count),
+        "sure": f"{duration:.2f}s",
+    }
 
 
 def write_metadata(filename: str | Path, metadata: dict) -> None:

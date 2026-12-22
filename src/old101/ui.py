@@ -10,7 +10,7 @@ from ..gui import (
     BaseApp,
     Dialogs,
     IoRunner,
-    _public_result,
+    public_result,
 )
 from ..services.base import QueryError
 from .service import SEARCH_FIELDS, Old101Service
@@ -101,7 +101,7 @@ class Old101App(BaseApp):
     async def _run_family(self, tc: str) -> None:
         try:
             message, count = await self._io_runner(self.service.family_tree, tc)
-            message = _public_result(message)
+            message = public_result(message)
             if count:
                 message = f"{count} kayıt yazıldı.\n{message}"
             self._notify("info", "Başarılı", message)

@@ -61,7 +61,7 @@ def _friendly_error(exc: Exception, action: str) -> str:
     return f"{action}: {exc.__class__.__name__}"
 
 
-def _public_result(message: str) -> str:
+def public_result(message: str) -> str:
     """Kaydedildi mesajındaki mutlak yolu `index/<dosya>` olarak gösterir."""
     path = _saved_path(message)
     return f"Kaydedildi: index/{os.path.basename(path)}" if path is not None else message
@@ -504,7 +504,7 @@ class DataProphetApp(BaseApp):
     async def _run_family(self, tc: str) -> None:
         try:
             result = await self._io_runner(self.family_service_factory().generate_tree, tc)
-            self._notify("info", "Sonuç", _public_result(result))
+            self._notify("info", "Sonuç", public_result(result))
         except Exception as exc:
             logging.exception("Soy ağacı hatası")
             self._notify("error", "Hata", _friendly_error(exc, "Soy ağacı"))

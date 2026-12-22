@@ -15,6 +15,7 @@ from src.utils import (
     is_valid_tc,
     mask_tc,
     safe_filename,
+    search_metadata,
     unique_path,
     write_csv,
 )
@@ -240,6 +241,18 @@ class TestSharedHelpers(unittest.TestCase):
 
     def test_format_criteria_empty_is_yok(self):
         self.assertEqual(format_criteria({}), "yok")
+
+    def test_search_metadata_builds_masked_fields(self):
+        meta = search_metadata(
+            {"TC": "12345678901", "AD": "Ali"},
+            allowed={"TC", "AD"},
+            count=2,
+            duration=1.5,
+        )
+        self.assertEqual(meta["kriter"], "TC=123*****01, AD=***")
+        self.assertEqual(meta["satir"], "2")
+        self.assertEqual(meta["sure"], "1.50s")
+        self.assertRegex(meta["tarih"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$")
 
 
 class TestWriteCsv(unittest.TestCase):

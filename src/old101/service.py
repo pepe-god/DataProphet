@@ -1,7 +1,6 @@
 import logging
 import time
 from collections.abc import Iterator, Sequence
-from datetime import datetime
 from itertools import batched, chain
 from pathlib import Path
 
@@ -16,10 +15,10 @@ from ..services.base import (
 from ..services.gsm import GsmStore
 from ..utils import (
     csv_cell,
-    format_criteria,
     in_clause,
     is_valid_tc,
     safe_filename,
+    search_metadata,
     unique_path,
     write_csv,
 )
@@ -108,7 +107,7 @@ class Old101Service(BaseService):
         return found
 
     def _children_by_parent(self, tcs: Sequence[str]) -> dict[str, list[dict]]:
-        """Ebeveyn TC'lerinin çocuklarını tek sorguda ebeveyne göre gruplar."""
+        """Ebeveyn TC'lerinin çocuklarını parçalı sorgularla ebeveyne göre gruplar."""
         grouped: dict[str, list[dict]] = {}
         valid = [tc for tc in dict.fromkeys(tcs) if is_valid_tc(tc)]
         for chunk in batched(valid, IN_CHUNK_SIZE, strict=False):
@@ -316,12 +315,9 @@ class Old101Service(BaseService):
         def metadata():
             nonlocal duration
             duration = time.monotonic() - start
-            return {
-                "tarih": datetime.now().isoformat(timespec="seconds"),
-                "kriter": format_criteria(conds, allowed=_SEARCH_FIELD_VALUES),
-                "satir": str(count),
-                "sure": f"{duration:.2f}s",
-            }
+            return search_metadata(
+                conds, allowed=_SEARCH_FIELD_VALUES, count=count, duration=duration
+            )
 
         write_csv(path, CSV_HEADER_SEARCH, rows(), metadata_factory=metadata)
         return str(path), count, duration

@@ -4,10 +4,10 @@ from datetime import datetime
 
 from ..models import DB_FIELDS_LIST
 from ..paths import INDEX_DIR, ensure_index_dir
-from ..utils import csv_cell, format_criteria, mask_value, unique_path, write_csv
-from .base import BaseService, QueryError, build_conditions
+from ..utils import csv_cell, mask_value, search_metadata, unique_path, write_csv
+from .base import BaseService, build_conditions
 
-__all__ = ["QueryError", "SearchService"]
+__all__ = ["SearchService"]
 # Satır başına yeniden hesaplanmasın: sütun sırası, SELECT listesi ve alan kümesi.
 _FIELDS = tuple(DB_FIELDS_LIST)
 _SELECT = ", ".join(_FIELDS)
@@ -63,12 +63,9 @@ class SearchService(BaseService):
         def metadata():
             nonlocal duration
             duration = time.monotonic() - start
-            return {
-                "tarih": datetime.now().isoformat(timespec="seconds"),
-                "kriter": format_criteria(conditions, allowed=_SEARCH_FIELDS),
-                "satir": str(count),
-                "sure": f"{duration:.2f}s",
-            }
+            return search_metadata(
+                conditions, allowed=_SEARCH_FIELDS, count=count, duration=duration
+            )
 
         write_csv(filename, list(_FIELDS), rows(), metadata_factory=metadata)
 

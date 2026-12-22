@@ -196,11 +196,6 @@ class TestGetConfigCache(_ProviderTestCase):
         self.assertEqual(config["data109m"]["host"], "iki")
         self.assertEqual(path, str(self.tmpdir / "b.ini"))
 
-    def test_has_section(self):
-        self.write_config(body="[data101m]\nhost = 127.0.0.1\n")
-        self.assertTrue(DatabaseProvider.has_section("data101m"))
-        self.assertFalse(DatabaseProvider.has_section("data109m"))
-
     def test_has_database_requires_non_empty_database_value(self):
         self.write_config(body="[data109m]\nhost = 127.0.0.1\n")
         self.assertFalse(DatabaseProvider.has_database("data109m"))

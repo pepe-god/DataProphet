@@ -14,18 +14,17 @@ PERSON_SELECT = f"SELECT {', '.join(DB_FIELDS_LIST)} FROM `109m`"
 class FamilyService(BaseService):
     def __init__(self):
         self._person_cache: dict[str, Person] = {}
-        self._address_warned = False
-        self._gsm_warned = False
+        self._warned: set[str] = set()
         self._gsm_store = GsmStore(
             lambda query, params: self.execute_query("GSMDATA", query, params)
         )
 
     def _log_optional_failure(self, kind: str, message: str) -> None:
         """Opsiyonel veri kaynağı hatasını hizmet ömründe bir kez loglar."""
-        flag = f"_{kind}_warned"
-        if not getattr(self, flag):
-            logging.warning(message)
-            setattr(self, flag, True)
+        if kind in self._warned:
+            return
+        self._warned.add(kind)
+        logging.warning(message)
 
     def get_full_person(self, tc: str) -> Person | None:
         if not is_valid_tc(tc):
