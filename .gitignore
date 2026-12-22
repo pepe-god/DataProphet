@@ -23,7 +23,7 @@ index/*.csv
 .ruff_cache/
 *.pytest_cache/
 
-# Test/kapsam ve mutasyon çıktıları
+# Test/kapsam çıktıları
 .coverage
 .coverage.*
 *.sqlite

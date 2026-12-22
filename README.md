@@ -38,7 +38,7 @@ yeterlidir. `[data109m]` yoksa ana sekmeler gizlenir ve yalnız 101m ile çalı�
 bölüm de yoksa uygulama açılır ve config uyarısı gösterir. Üstteki "Veri durumu" satırı
 hangi kaynakların kullanılabilir olduğunu söyler.
 
-`GSMDATA` ve `ADRESSDATA` opsiyoneldir; eksikse soy ağacı bu alanları boş bırakarak çalışır.
+`GSMDATA` ve `ADRESSDATA` opsiyoneldir; eksikse ağaç yine oluşturulur, yalnız ek GSM numaraları ve güncel adres alanı boş kalır; 101 ağacında GSM verisi alınamazsa hücreye "GSM alınamadı" yazılır.
 
 Sağ alttaki yuvarlak düğme açık/koyu temayı değiştirir.
 
@@ -75,20 +75,24 @@ config'de `[data101m]` tanımlıysa derlenmiş sürümde de bulunur.
 GitHub Actions ile üç platformu birlikte üretmek için `.github/workflows/build.yml`
 manuel (`workflow_dispatch`) veya `v*` etiketiyle çalıştırılabilir. `v*` etiketinde
 Linux/macOS `.tar.zst`, Windows `.7z` dosyaları doğrudan GitHub Release'e eklenir.
-Manuel çalıştırmada paketler iş akışı artifact'ı olarak kalır; GitHub artifact indirmesi
-dışta yine ZIP olduğu için iki aşamalı açılır.
+Manuel çalıştırmada paketler iş akışı artifact'ı olarak 3 gün saklanır; GitHub artifact
+indirmesi dışta yine ZIP olduğu için iki aşamalı açılır.
+
+Yerel arşiv `dev/package_exe.py` ile üretilir; arşivleme yalnızca `dist/DataProphet/config.ini`
+dosyası `config.ini.example` ile birebir aynıysa çalışır, böylece canlı veritabanı bilgileri
+pakete girmez.
 
 ## Arama
 
 1. "Gelişmiş Arama" sekmesinde en az bir kriter gir. "Satır sınırı" varsayılan olarak `500.000`'dir.
 2. "ARAMAYI BAŞLAT"a bas.
-3. Bildirimdeki `Dosya:` satırından sonucu bul (`search_<zaman>_<mikrosaniye>.csv`; 101 sekmesinde saniye çözünürlüğü vardır); kayıt sayısı ve süre de bildirimde yer alır.
+3. Bildirimde gösterilen `index/<dosya>` yolundan sonucu bul (`search_<zaman>_<mikrosaniye>.csv`; 101 sekmesinde saniye çözünürlüğü vardır); kayıt sayısı ve süre de bildirimde yer alır.
 
 `%` içeren kriter, indekssiz bir alan (GSM, Doğum Yeri, Memleket Köyü) veya sınırsız arama tüm tabloyu tarayabilir (108M satır). Sınırsız arama için "Satır sınırı" alanını boş bırak veya `sınırsız` yaz; onay istenir. Sonuç çok büyük olabilir ve yüzlerce MB CSV üretebilir; bildirimdeki onayı oku.
 
 ## Çıktılar
 
-Sonuçlar kaynak ağacında proje kökündeki, kurulu pakette çalışma dizinindeki `index/` klasörüne yazılır:
+Sonuçlar kaynak ağacında proje kökündeki, kurulu pakette çalışma dizinindeki, derlenmiş sürümde çalıştırılabilir dosyanın yanındaki `index/` klasörüne yazılır:
 
 - `search_<zaman>_<mikrosaniye>.csv` — arama sonuçları
 - `<AD>_<SOYAD>.csv` — aile ağacı
@@ -98,7 +102,7 @@ Sonuçlar kaynak ağacında proje kökündeki, kurulu pakette çalışma dizinin
 
 ## Çıktıların temizlenmesi
 
-Uygulama her açılışta `index/` klasöründe eşleşen CSV'si olmayan `.meta.txt` dosyalarını siler. CSV'ler kendiliğinden silinmez; artık çıktıları, yarım kalmış `.part` dosyalarını ve 0 baytlık `.csv` dosyalarını elle kaldırın:
+Uygulama her açılışta `index/` klasöründe eşleşen CSV'si olmayan `.meta.txt` dosyalarını ve değiştirilme zamanı 24 saatten eski `.part` geçici dosyalarını siler. Son 24 saat içindeki `.part` dosyalarına (çalışan bir işin çıktısı olabilir) ve CSV'lere dokunulmaz. CSV'ler kendiliğinden silinmez; artık çıktıları, yeni kalmış `.part` dosyalarını ve 0 baytlık `.csv` dosyalarını elle kaldırın:
 
 ```bash
 rm index/*.csv index/*.meta.txt index/*.part
@@ -108,4 +112,4 @@ rm index/*.csv index/*.meta.txt index/*.part
 
 - Uygulama varsayılan olarak yalnızca kendi bilgisayarında çalışır (`127.0.0.1`); başkalarının erişebilmesi için ağa açma. Uygulama kimlik doğrulaması içermez.
 - CSV'de `=`, `+`, `-`, `@` ile başlayan hücreler `'` önekiyle yazılır; başka bir sisteme aktarırken bu karakteri kırp.
-- CSV ve `.meta.txt` dosyaları `0600`, `index/` klasörü `0700` izinle oluşturulur.
+- POSIX'te CSV ve `.meta.txt` dosyaları `0600` izinle oluşturulur; `index/` klasörü `0700` yapılır ve izin bitleri doğrulanır, doğrulanamazsa uygulama hata verir. Windows'ta POSIX izinleri uygulanmaz.
