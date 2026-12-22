@@ -13,6 +13,32 @@ APP = DIST / "DataProphet"
 RELEASE = ROOT / "release"
 
 
+def _check_dist_config() -> None:
+    """dist/DataProphet/config.ini'nin config.ini.example ile birebir aynı olduğunu doğrular.
+
+    Yerel veritabanı kimlik bilgileri içeren config.ini'nin dağıtım arşivine sızmasını engeller.
+    Hata mesajı yapılandırma içeriğini değil yalnızca yolu ve şablonu geri yükleme komutunu içerir.
+    """
+    config = APP / "config.ini"
+    template = ROOT / "config.ini.example"
+    restore = "Şablonu geri yükleyin: cp config.ini.example dist/DataProphet/config.ini"
+    if not config.is_file():
+        raise SystemExit(f"Paketleme iptal: {config} bulunamadı. {restore}")
+    try:
+        expected = template.read_bytes()
+    except OSError:
+        raise SystemExit(f"Paketleme iptal: şablon okunamadı: {template}") from None
+    try:
+        actual = config.read_bytes()
+    except OSError:
+        raise SystemExit(f"Paketleme iptal: {config} okunamadı. {restore}") from None
+    if actual != expected:
+        raise SystemExit(
+            f"Paketleme iptal: {config} config.ini.example ile birebir aynı değil; "
+            f"canlı yapılandırma paketlenemez. {restore}"
+        )
+
+
 def _tar_zst(target: Path) -> None:
     tar_path = target.with_name(target.name.removesuffix(".zst"))
 
@@ -31,6 +57,7 @@ def _tar_zst(target: Path) -> None:
 def main() -> None:
     if not APP.is_dir():
         raise SystemExit(f"Derleme bulunamadı: {APP}")
+    _check_dist_config()
     name = Path(os.environ.get("PACKAGE_NAME", "DataProphet.tar.zst")).name
     fmt = os.environ.get("PACKAGE_FORMAT", "zst").lower()
     RELEASE.mkdir(exist_ok=True)
