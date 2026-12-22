@@ -370,6 +370,26 @@ class TestGetPool(_ProviderTestCase):
         DatabaseProvider.closeall()
         self.assertEqual(legacy.removed, 1)
 
+    def test_closeall_isolates_pool_close_failures(self):
+        failing = mock.Mock()
+        failing.closeall.side_effect = RuntimeError("kapanamadı")
+        healthy = _FakePool()
+        DatabaseProvider._pools = {
+            "data109m": failing,
+            "GSMDATA": healthy,
+            "ADRESSDATA": object(),
+        }
+        DatabaseProvider._config = configparser.ConfigParser()
+        DatabaseProvider._config_path = "test.ini"
+
+        DatabaseProvider.closeall()
+
+        failing.closeall.assert_called_once_with()
+        self.assertEqual(healthy.closed, 1)
+        self.assertEqual(DatabaseProvider._pools, {})
+        self.assertIsNone(DatabaseProvider._config)
+        self.assertIsNone(DatabaseProvider._config_path)
+
     def test_truthy_non_callable_closeall_falls_back(self):
         self.write_config("a.ini")
         legacy = _LegacyPool()
@@ -489,13 +509,15 @@ class TestGetConnection(_ProviderTestCase):
         pool.get_connection.assert_called_once_with()
 
     def test_honours_pool_get_connection_errors(self):
+        boom = RuntimeError("havuz tükendi")
         pool = mock.Mock()
-        pool.get_connection.side_effect = RuntimeError("havuz tükendi")
+        pool.get_connection.side_effect = boom
         with (
             mock.patch.object(DatabaseProvider, "get_pool", return_value=pool),
-            self.assertRaises(RuntimeError),
+            self.assertRaises(RuntimeError) as ctx,
         ):
             DatabaseProvider.get_connection("data109m")
+        self.assertIs(ctx.exception, boom)
 
 
 if __name__ == "__main__":

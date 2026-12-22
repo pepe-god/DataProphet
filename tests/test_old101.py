@@ -389,6 +389,34 @@ class ServiceTestCase(unittest.TestCase):
         self.assertNotIn("Anne\n", text)
         self.assertIn("Ana Kayıt", text)
 
+    def test_family_tree_deduplicates_same_parent_tc(self):
+        parent_tc = "20000000001"
+        self.db.people = {
+            VALID_TC: person(VALID_TC, "Ali", mother=parent_tc, father=parent_tc),
+            parent_tc: person(parent_tc, "Ebeveyn"),
+        }
+        message, count = self.service.family_tree(VALID_TC)
+        self.assertTrue(message.startswith("Kaydedildi: "))
+        self.assertEqual(count, 2)
+        path = next(self.root.glob("Ali_Yaşar*.csv"))
+        with path.open(encoding="utf-8", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        self.assertEqual([row["Kategori"] for row in rows], ["Ana Kayıt", "Anne"])
+
+    def test_family_tree_skips_missing_grandparent(self):
+        mother_tc = "20000000001"
+        self.db.people = {
+            VALID_TC: person(VALID_TC, "Ali", mother=mother_tc),
+            mother_tc: person(mother_tc, "Ayşe", mother="40000000001", father="50000000001"),
+        }
+        message, count = self.service.family_tree(VALID_TC)
+        self.assertTrue(message.startswith("Kaydedildi: "))
+        self.assertEqual(count, 2)
+        path = next(self.root.glob("Ali_Yaşar*.csv"))
+        with path.open(encoding="utf-8", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        self.assertEqual([row["Kategori"] for row in rows], ["Ana Kayıt", "Anne"])
+
     def test_family_tree_missing_record_and_invalid_tc(self):
         with self.assertRaisesRegex(ValueError, "Geçersiz TC"):
             self.service.family_tree("123")
@@ -415,6 +443,19 @@ class ServiceTestCase(unittest.TestCase):
         for label in ("Anne TC'si", "Baba TC'si"):
             with self.subTest(label=label), self.assertRaisesRegex(ValueError, "Geçersiz TC"):
                 self.service.search({label: "123"})
+
+    def test_search_ignores_blank_and_unknown_labels(self):
+        with self.assertRaisesRegex(ValueError, "en az bir"):
+            self.service.search({"Adı": "   ", "Bilinmeyen": "x"})
+        self.db.search_rows = [person("2000000000", "Ali")]
+        path, count, _ = self.service.search({"Adı": "Ali", "Soyadı": " ", "Bilinmeyen": "x"})
+        self.assertEqual(count, 1)
+        query, params = self._search_cursor().executed[0]
+        self.assertEqual(query.split(" WHERE ", 1)[1], "ADI = %s")
+        self.assertEqual(params, ("Ali",))
+        meta = Path(f"{path}.meta.txt").read_text(encoding="utf-8")
+        self.assertIn("ADI=***", meta)
+        self.assertNotIn("Bilinmeyen", meta)
 
     def test_search_paginates_and_writes_metadata(self):
         self.db.search_rows = [person(f"2000000000{i}", "Ali", adi="=BAD") for i in range(3)]
@@ -512,7 +553,7 @@ class ServiceTestCase(unittest.TestCase):
         self._conn_errors["GSMDATA"] = RuntimeError("gsm down")
         message, count = self.service.family_tree(VALID_TC)
         self.assertTrue(message.startswith("Kaydedildi: "))
-        self.assertGreater(count, 0)
+        self.assertEqual(count, 17)
         path = Path(message.removeprefix("Kaydedildi: "))
         self.assertTrue(path.exists())
         self.assertEqual(self._gsm_values(path), {"GSM alınamadı"})
@@ -528,7 +569,7 @@ class ServiceTestCase(unittest.TestCase):
         self._conn_by_section = {"data101m": main_conn, "GSMDATA": gsm_conn}
         message, count = self.service.family_tree(VALID_TC)
         self.assertTrue(message.startswith("Kaydedildi: "))
-        self.assertGreater(count, 0)
+        self.assertEqual(count, 17)
         path = Path(message.removeprefix("Kaydedildi: "))
         self.assertTrue(path.exists())
         self.assertEqual(self._gsm_values(path), {"GSM alınamadı"})
@@ -650,6 +691,16 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
         level, title, message = self.dialogs.messages[-1]
         self.assertEqual((level, title), ("info", "Başarılı"))
         self.assertIn("2 kayıt yazıldı.", message)
+        self.assertEqual(app.status_label.text, STATUS_READY)
+        self.assertTrue(app.family_button.enabled)
+
+    async def test_family_missing_record_reports_without_count(self):
+        service = Mock(family_tree=Mock(return_value=("Kayıt bulunamadı.", 0)))
+        app = self.make_app(service=service)
+        app.family_entry.value = VALID_TC
+        await app._on_family_click()
+        self.assertEqual(self.dialogs.messages, [("info", "Başarılı", "Kayıt bulunamadı.")])
+        self.assertFalse(app._busy)
         self.assertEqual(app.status_label.text, STATUS_READY)
         self.assertTrue(app.family_button.enabled)
 
