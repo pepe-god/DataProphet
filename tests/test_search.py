@@ -15,7 +15,6 @@ from src.services.search import SearchService
 from tests import TEST_TC, _live_ready
 
 TC = TEST_TC
-_DB_UP = _live_ready()
 _SKIP = "canlı MariaDB ve DP_TEST_TC yok"
 
 HEADER = list(DB_FIELDS_LIST)
@@ -280,10 +279,14 @@ class TestSearchHardening(unittest.TestCase):
         self.assertIn("satir\t1", meta)
 
 
-@unittest.skipUnless(_DB_UP, _SKIP)
 class TestSearchLive(unittest.TestCase):
+    def setUp(self):
+        if not _live_ready():
+            self.skipTest(_SKIP)
+
     def _cleanup(self, path: str):
-        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+        for target in (Path(path), Path(f"{path}.meta.txt")):
+            self.addCleanup(target.unlink, missing_ok=True)
 
     def test_single_tc_returns_one_row(self):
         path, count, duration = SearchService().search({"TC": TC}, limit=5)

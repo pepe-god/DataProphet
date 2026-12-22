@@ -13,7 +13,7 @@ def _runtime(text: str) -> str:
 
 @lru_cache(maxsize=1)
 def _db_up() -> bool:
-    """Canlı MariaDB'ye bir kez bağlanmayı dener; sonucu modül yüklenirken önbellekler."""
+    """Canlı MariaDB'ye ilk çağrıda bir kez bağlanmayı dener; sonucu önbellekler."""
     from src.database import DatabaseProvider
 
     try:
@@ -29,4 +29,4 @@ def _db_up() -> bool:
 
 def _live_ready() -> bool:
     """Canlı testler yalnız DB açıkken ve test TC'si ortamda verilmişken koşar."""
-    return _db_up() and bool(TEST_TC)
+    return bool(TEST_TC) and _db_up()
