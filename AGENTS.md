@@ -72,7 +72,7 @@ uv run python -m coverage report --fail-under=90
 ## Runtime/Tooling Preferences
 
 - Python 3.15.2 (`.python-version` 3.15.2), uv yalnızca paket yöneticisi; `requires-python >=3.15`.
-- Hatchling, wheel `packages = ["src"]` ve `exclude = ["dev/"]`; dağıtım `dataprophet` 0.1.0; console script yalnız `data`.
+- Hatchling, wheel `packages = ["src"]` ve `exclude = ["dev/"]`; dağıtım `dataprophet` 0.2.0; console script yalnız `data`.
 - Runtime: `mysql-connector-python>=26.10.0`, `nicegui>=4.1.0`. Dev: `coverage`, `pyinstaller`, `ruff`, `ty`. Yeni bağımlılık ekleyince `uv.lock` güncellenmeli.
 - Derleme: `uv run python dev/build_exe.py` (artımlı; `--clean` tam derleme); PyInstaller çapraz derleme yapmaz, hedef OS'te çalışır (CI matrisi üç platformu ayrı runner'da üretir; çıktı runner mimarisiyle aynıdır).
 - `ty` 1.2.0; `ruff` tipli değil, tip kontrolü ayrı.
