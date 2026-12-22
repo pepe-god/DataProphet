@@ -31,8 +31,24 @@ def _load_config(path: str) -> configparser.ConfigParser:
     try:
         with open(path, encoding="utf-8") as handle:
             config.read_file(handle)
-    except (OSError, configparser.Error) as exc:
+    except OSError as exc:
         raise ConfigError(f"Yapılandırma okunamadı: {path}: {exc}") from exc
+    except configparser.Error as exc:
+        # Ham satır içeriği sızdırmadan güvenli ayrıntı: sınıf adı + satır numaraları.
+        lines = [
+            entry[0]
+            for entry in getattr(exc, "errors", ())
+            if isinstance(entry, tuple) and entry and isinstance(entry[0], int)
+        ]
+        lineno = getattr(exc, "lineno", None)
+        if isinstance(lineno, int):
+            lines.append(lineno)
+        detail = type(exc).__name__
+        if lines:
+            detail += f" (satır: {', '.join(str(n) for n in sorted(set(lines)))})"
+        # Zincirlemek değil: uncaught traceback veya logging.exception, cause'daki
+        # ham config satırını yeniden yazdırır.
+        raise ConfigError(f"Yapılandırma okunamadı: {path}: {detail}") from None
     return config
 
 

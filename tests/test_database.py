@@ -2,6 +2,7 @@ import configparser
 import os
 import tempfile
 import threading
+import traceback
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -123,13 +124,36 @@ class TestLoadConfig(_ProviderTestCase):
         self.assertIsInstance(config, configparser.ConfigParser)
         self.assertEqual(config["data109m"]["password"], "%100")
 
-    def test_malformed_ini_raises_config_error_with_configparser_cause(self):
+    def test_malformed_ini_raises_sanitized_config_error(self):
         path = self.tmpdir / "bozuk.ini"
         path.write_text("[data109m\nhost = 127.0.0.1\n", encoding="utf-8")
         with self.assertRaises(ConfigError) as ctx:
             _load_config(str(path))
-        self.assertIsInstance(ctx.exception.__cause__, configparser.Error)
+        self.assertIsNone(ctx.exception.__cause__)
+        self.assertTrue(ctx.exception.__suppress_context__)
         self.assertIn(str(path), str(ctx.exception))
+        self.assertIn("MissingSectionHeaderError", str(ctx.exception))
+        self.assertIn("satır: 1", str(ctx.exception))
+        self.assertNotIn("[data109m", str(ctx.exception))
+        rendered = "".join(traceback.format_exception(ctx.exception))
+        self.assertNotIn("[data109m", rendered)
+
+    def test_malformed_ini_error_does_not_leak_offending_line(self):
+        path = self.tmpdir / "sir.ini"
+        path.write_text("[data109m]\npassword s3cr3t\n", encoding="utf-8")
+        with self.assertRaises(ConfigError) as ctx:
+            _load_config(str(path))
+        message = str(ctx.exception)
+        self.assertNotIn("s3cr3t", message)
+        self.assertNotIn("password", message)
+        self.assertIn(str(path), message)
+        self.assertIsNone(ctx.exception.__cause__)
+        self.assertTrue(ctx.exception.__suppress_context__)
+        self.assertIn("ParsingError", message)
+        self.assertIn("satır: 2", message)
+        rendered = "".join(traceback.format_exception(ctx.exception))
+        self.assertNotIn("s3cr3t", rendered)
+        self.assertNotIn("password", rendered)
 
 
 class TestGetUiPort(_ProviderTestCase):
@@ -163,6 +187,21 @@ class TestGetUiPort(_ProviderTestCase):
         self.write_config(body="[UI]\nweb_port = seksen\n")
         with self.assertRaisesRegex(ConfigError, "geçersiz"):
             get_ui_port("web_port", 8080)
+
+    def test_malformed_config_does_not_leak_offending_line(self):
+        path = self.write_config(body="[data109m]\npassword s3cr3t\n")
+        with self.assertRaises(ConfigError) as ctx:
+            get_ui_port("web_port", 8080)
+        message = str(ctx.exception)
+        self.assertNotIn("s3cr3t", message)
+        self.assertNotIn("password", message)
+        self.assertIn(str(path), message)
+        self.assertIsNone(ctx.exception.__cause__)
+        self.assertTrue(ctx.exception.__suppress_context__)
+        self.assertIn("ParsingError", message)
+        self.assertIn("satır: 2", message)
+        rendered = "".join(traceback.format_exception(ctx.exception))
+        self.assertNotIn("s3cr3t", rendered)
 
     def test_out_of_range_values_raise_config_error(self):
         for value in ("0", "-1", "65536"):
