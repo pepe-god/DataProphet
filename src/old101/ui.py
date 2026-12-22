@@ -10,6 +10,7 @@ from ..gui import (
     BaseApp,
     Dialogs,
     IoRunner,
+    log_family_error,
     public_result,
 )
 from ..services.base import QueryError
@@ -106,7 +107,7 @@ class Old101App(BaseApp):
                 message = f"{count} kayıt yazıldı.\n{message}"
             self._notify("info", "Başarılı", message)
         except Exception as exc:
-            logging.exception("Soy ağacı hatası")
+            log_family_error("Soy ağacı hatası", exc)
             self._notify("error", "Hata", _error_label(exc))
         finally:
             self._finish_job()

@@ -1,3 +1,4 @@
+import contextlib
 import logging
 import time
 from collections.abc import Iterator, Sequence
@@ -12,6 +13,7 @@ from ..services.base import (
     build_conditions,
     parent_criteria,
 )
+from ..services.family import export_failure
 from ..services.gsm import GsmStore
 from ..utils import (
     csv_cell,
@@ -265,9 +267,23 @@ class Old101Service(BaseService):
             return ", ".join(gsm_map.get(str(person.get("TC") or ""), [])) or "Yok"
 
         name = safe_filename(f"{main.get('ADI') or ''}_{main.get('SOYADI') or ''}")
-        path = self._target(f"{name}.csv")
-        rows = (self._cell(person, category, gsm_text(person)) for person, category in entries)
-        write_csv(path, CSV_HEADER_TREE, rows)
+        path: Path | None = None
+        try:
+            path = self._target(f"{name}.csv")
+            rows = (self._cell(person, category, gsm_text(person)) for person, category in entries)
+            logging.info("Dosya kaydediliyor...")
+            write_csv(path, CSV_HEADER_TREE, rows)
+        except QueryError:
+            if path is not None:
+                with contextlib.suppress(OSError):
+                    path.unlink(missing_ok=True)
+            raise
+        except Exception as exc:
+            if path is not None:
+                with contextlib.suppress(OSError):
+                    path.unlink(missing_ok=True)
+            raise export_failure(exc) from None
+        logging.info("!!! İşlem Tamamlandı. Toplam %d kayıt yazıldı.", len(entries))
         return f"Kaydedildi: {path}", len(entries)
 
     def search(self, criteria: dict[str, str], limit: int | None = None) -> tuple[str, int, float]:

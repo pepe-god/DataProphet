@@ -27,6 +27,7 @@ from src.models import SEARCH_FIELDS_MAP
 from src.old101.service import SEARCH_FIELDS as DATA101M_SEARCH_FIELDS
 from src.paths import INDEX_DIR
 from src.services.base import QueryError
+from src.services.family import FamilyExportError
 
 VALID_TC = "12345678901"
 
@@ -706,6 +707,37 @@ class TestRunFamily(GuiTestCase):
         app._active_jobs = 1
         await app._run_family(VALID_TC)
         self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Soy ağacı: RuntimeError"))
+        self.assertFalse(app._busy)
+
+    async def test_write_failure_logs_no_pii_and_resets_state(self):
+        path = "/proje/index/ALİ_YILMAZ.csv"
+        family = Mock(
+            generate_tree=Mock(side_effect=OSError(f"[Errno 13] Permission denied: '{path}'"))
+        )
+        app = self.make_app(family=family)
+        app._active_jobs = 1
+        with self.assertLogs(level="ERROR") as logs:
+            await app._run_family(VALID_TC)
+        output = "\n".join(logs.output)
+        for leaked in ("ALİ", "YILMAZ", path):
+            self.assertNotIn(leaked, output)
+        self.assertIn("OSError", output)
+        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "Soy ağacı: OSError"))
+        self.assertFalse(app._busy)
+        self.assertEqual(app.status_label.text, STATUS_READY)
+        self.assertTrue(app.family_button.enabled)
+
+    async def test_export_error_logs_cause_type_without_path(self):
+        family = Mock(generate_tree=Mock(side_effect=FamilyExportError("PermissionError")))
+        app = self.make_app(family=family)
+        app._active_jobs = 1
+        with self.assertLogs(level="ERROR") as logs:
+            await app._run_family(VALID_TC)
+        output = "\n".join(logs.output)
+        self.assertIn("FamilyExportError (PermissionError)", output)
+        self.assertEqual(
+            self.dialogs.messages[-1], ("error", "Hata", "Soy ağacı: FamilyExportError")
+        )
         self.assertFalse(app._busy)
 
     async def test_family_not_found_message(self):

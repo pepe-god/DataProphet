@@ -16,6 +16,7 @@ from src.old101 import service as old_service
 from src.old101.service import CSV_HEADER_TREE, SEARCH_FIELDS, Old101Service
 from src.old101.ui import DEFAULT_RESULT_LIMIT, STATUS_READY, Old101App
 from src.services.base import QueryError
+from src.services.family import FamilyExportError
 from src.utils import write_csv
 
 VALID_TC = "10000000001"
@@ -429,6 +430,41 @@ class ServiceTestCase(unittest.TestCase):
         self.service.family_tree(VALID_TC)
         self.assertEqual(len(list(self.root.glob("Ali_Yaşar*.csv"))), 2)
         self.assertTrue((self.root / "Ali_Yaşar_2.csv").exists())
+
+    def test_family_tree_success_logs_omit_person_name_and_output_path(self):
+        self.make_family_db()
+        with self.assertLogs(level="INFO") as logs:
+            message, count = self.service.family_tree(VALID_TC)
+        self.assertEqual(count, 17)
+        self.assertIn("Kaydedildi:", message)
+        output = "\n".join(logs.output)
+        for leaked in ("Ali", "Yaşar", "Ali_Yaşar", str(self.root)):
+            self.assertNotIn(leaked, output)
+
+    def test_family_tree_write_failure_hides_output_path(self):
+        self.make_family_db()
+        path = self.root / "Ali_Yaşar.csv"
+        error = OSError(f"[Errno 28] No space left on device: '{path}'")
+        with (
+            patch.object(old_service, "write_csv", side_effect=error),
+            self.assertRaises(FamilyExportError) as ctx,
+        ):
+            self.service.family_tree(VALID_TC)
+        self.assertEqual(ctx.exception.cause_type, "OSError")
+        self.assertIsNone(ctx.exception.__cause__)
+        self.assertTrue(ctx.exception.__suppress_context__)
+        for leaked in ("Ali", "Yaşar", str(path)):
+            self.assertNotIn(leaked, str(ctx.exception))
+        self.assertEqual(list(self.root.glob("*.csv")), [])
+
+    def test_family_tree_query_error_removes_partial_file(self):
+        self.make_family_db()
+        with (
+            patch.object(old_service, "write_csv", side_effect=QueryError("disk dolu")),
+            self.assertRaisesRegex(QueryError, "disk dolu"),
+        ):
+            self.service.family_tree(VALID_TC)
+        self.assertEqual(list(self.root.glob("*.csv")), [])
 
     def test_main_section_is_data101m(self):
         self.assertEqual(self.service._main_section, "data101m")
@@ -864,6 +900,25 @@ class Old101GuiTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(app.family_button.enabled)
         self.assertTrue(app.search_button.enabled)
         self.assertEqual(app.status_label.text, STATUS_READY)
+
+    async def test_family_write_failure_logs_no_pii_and_resets_state(self):
+        path = "/proje/index/Ali_Yaşar.csv"
+        service = Mock(
+            family_tree=Mock(side_effect=OSError(f"[Errno 28] No space left on device: '{path}'"))
+        )
+        app = self.make_app(service=service)
+        app._set_busy()
+        with self.assertLogs(level="ERROR") as logs:
+            await app._run_family(VALID_TC)
+        output = "\n".join(logs.output)
+        for leaked in ("Ali", "Yaşar", path):
+            self.assertNotIn(leaked, output)
+        self.assertIn("OSError", output)
+        self.assertEqual(self.dialogs.messages[-1], ("error", "Hata", "OSError"))
+        self.assertTrue(app.family_button.enabled)
+        self.assertTrue(app.search_button.enabled)
+        self.assertEqual(app.status_label.text, STATUS_READY)
+        self.assertFalse(app._busy)
 
     async def test_worker_db_errors_report_friendly_labels(self):
         service = Mock(

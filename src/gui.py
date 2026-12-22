@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import traceback
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Literal, Protocol
 from weakref import WeakSet
@@ -16,7 +17,7 @@ from .database import ConfigError, DatabaseProvider, get_ui_port
 from .models import SEARCH_FIELDS_MAP, UNINDEXED_SEARCH_FIELDS
 from .paths import ALLOW_REMOTE_ENV, INDEX_DIR, ensure_index_dir
 from .services.base import QueryError
-from .services.family import FamilyService
+from .services.family import FamilyExportError, FamilyService
 from .services.search import SearchService
 from .utils import cleanup_index, is_valid_tc
 
@@ -59,6 +60,18 @@ def _friendly_error(exc: Exception, action: str) -> str:
     if isinstance(exc, QueryError):
         return f"{action}: veritabanına ulaşılamadı; bağlantı bilgilerini kontrol edin."
     return f"{action}: {exc.__class__.__name__}"
+
+
+def log_family_error(message: str, exc: Exception) -> None:
+    """Soy ağacı hatasını PII sızdırmadan loglar; QueryError ayrıntısı korunur."""
+    if isinstance(exc, QueryError):
+        logging.exception(message)
+        return
+    detail = type(exc).__name__
+    if isinstance(exc, FamilyExportError):
+        detail = f"{detail} ({exc.cause_type})"
+    frames = "".join(traceback.format_tb(exc.__traceback__)).rstrip()
+    logging.error("%s\n%s", message, f"{detail}\n{frames}" if frames else detail)
 
 
 def public_result(message: str) -> str:
@@ -506,7 +519,7 @@ class DataProphetApp(BaseApp):
             result = await self._io_runner(self.family_service_factory().generate_tree, tc)
             self._notify("info", "Sonuç", public_result(result))
         except Exception as exc:
-            logging.exception("Soy ağacı hatası")
+            log_family_error("Soy ağacı hatası", exc)
             self._notify("error", "Hata", _friendly_error(exc, "Soy ağacı"))
         finally:
             self._finish_job()

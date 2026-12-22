@@ -7,7 +7,12 @@ from unittest.mock import Mock, call, patch
 
 from src.models import DB_FIELDS_LIST, FAMILY_CSV_HEADER, Person
 from src.services.base import WHERE_PARENTS, QueryError
-from src.services.family import IN_CHUNK_SIZE, PERSON_SELECT, FamilyService
+from src.services.family import (
+    IN_CHUNK_SIZE,
+    PERSON_SELECT,
+    FamilyExportError,
+    FamilyService,
+)
 from tests import _runtime
 
 TC_MAIN = "12345678901"
@@ -914,6 +919,56 @@ class TestGenerateTree(unittest.TestCase):
         ):
             service.generate_tree(TC_MAIN)
         self.assertIn("disk dolu", str(ctx.exception))
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_success_logs_omit_person_name_and_output_path(self):
+        service = _FakeFamily()
+        self._patch_index()
+        main = Person(TC=TC_MAIN, AD="ALİ", SOYAD="YILMAZ")
+        with (
+            _patch_tree_parts(service, get_full_person={"return_value": main}),
+            self.assertLogs(level="INFO") as logs,
+        ):
+            result = service.generate_tree(TC_MAIN)
+        self.assertEqual(result, f"Kaydedildi: {self.tmp / 'ALİ_YILMAZ.csv'}")
+        output = "\n".join(logs.output)
+        for leaked in ("ALİ", "YILMAZ", str(self.tmp), ".csv"):
+            self.assertNotIn(leaked, output)
+
+    def test_write_failure_hides_output_path_in_sanitized_error(self):
+        service = _FakeFamily()
+        self._patch_index()
+        main = Person(TC=TC_MAIN, AD="ALİ", SOYAD="YILMAZ")
+        expected = self.tmp / "ALİ_YILMAZ.csv"
+        error = OSError(f"[Errno 28] No space left on device: '{expected}'")
+        with (
+            _patch_tree_parts(service, get_full_person={"return_value": main}),
+            patch("src.services.family.write_csv", side_effect=error),
+            self.assertRaises(FamilyExportError) as ctx,
+        ):
+            service.generate_tree(TC_MAIN)
+        self.assertEqual(ctx.exception.cause_type, "OSError")
+        self.assertIsNone(ctx.exception.__cause__)
+        self.assertTrue(ctx.exception.__suppress_context__)
+        for leaked in ("ALİ", "YILMAZ", str(expected)):
+            self.assertNotIn(leaked, str(ctx.exception))
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_path_creation_failure_hides_output_path_in_sanitized_error(self):
+        service = _FakeFamily()
+        self._patch_index()
+        main = Person(TC=TC_MAIN, AD="ALİ", SOYAD="YILMAZ")
+        expected = self.tmp / "ALİ_YILMAZ.csv"
+        error = OSError(f"dosya açılamadı: {expected}")
+        with (
+            _patch_tree_parts(service, get_full_person={"return_value": main}),
+            patch("src.services.family.unique_path", side_effect=error),
+            self.assertRaises(FamilyExportError) as ctx,
+        ):
+            service.generate_tree(TC_MAIN)
+        self.assertEqual(ctx.exception.cause_type, "OSError")
+        for leaked in ("ALİ", "YILMAZ", str(expected)):
+            self.assertNotIn(leaked, str(ctx.exception))
         self.assertEqual(list(self.tmp.iterdir()), [])
 
 

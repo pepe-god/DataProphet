@@ -1,6 +1,8 @@
+import contextlib
 import logging
 from collections.abc import Callable
 from itertools import batched
+from pathlib import Path
 
 from ..models import DB_FIELDS_LIST, FAMILY_CSV_HEADER, Person
 from ..paths import INDEX_DIR, ensure_index_dir
@@ -9,6 +11,19 @@ from .base import IN_CHUNK_SIZE, WHERE_PARENTS, BaseService, QueryError, parent_
 from .gsm import GsmStore
 
 PERSON_SELECT = f"SELECT {', '.join(DB_FIELDS_LIST)} FROM `109m`"
+
+
+class FamilyExportError(RuntimeError):
+    """Soy ağacı CSV'si yazılamadı; ham hata metnini/yolu taşımaz."""
+
+    def __init__(self, cause_type: str):
+        self.cause_type = cause_type
+        super().__init__(f"Soy ağacı CSV'si yazılamadı ({cause_type})")
+
+
+def export_failure(exc: Exception) -> FamilyExportError:
+    """Dosya yolu/kişi adı içerebilecek hata metnini yalnız tür adıyla sınırlar."""
+    return FamilyExportError(exc.__class__.__name__)
 
 
 class FamilyService(BaseService):
@@ -182,16 +197,24 @@ class FamilyService(BaseService):
             logging.info(f"[{p_label}] tarafı geniş aile aranıyor...")
             rows.extend(self._add_extended(p_tc, p_label))
 
-        ensure_index_dir()
-        name = safe_filename(f"{main_p.AD or ''}_{main_p.SOYAD or ''}")
-        filename = unique_path(INDEX_DIR / f"{name}.csv")
-        logging.info(f"Dosya kaydediliyor: {filename}")
-        csv_rows = [r[1].to_csv_row(r[0]) for r in rows]
+        filename: Path | None = None
         try:
+            ensure_index_dir()
+            name = safe_filename(f"{main_p.AD or ''}_{main_p.SOYAD or ''}")
+            filename = unique_path(INDEX_DIR / f"{name}.csv")
+            logging.info("Dosya kaydediliyor...")
+            csv_rows = [r[1].to_csv_row(r[0]) for r in rows]
             write_csv(str(filename), FAMILY_CSV_HEADER, csv_rows)
-        except Exception:
-            filename.unlink(missing_ok=True)
+        except QueryError:
+            if filename is not None:
+                with contextlib.suppress(OSError):
+                    filename.unlink(missing_ok=True)
             raise
+        except Exception as exc:
+            if filename is not None:
+                with contextlib.suppress(OSError):
+                    filename.unlink(missing_ok=True)
+            raise export_failure(exc) from None
         logging.info(f"!!! İşlem Tamamlandı. Toplam {len(rows)} kayıt yazıldı.")
         return f"Kaydedildi: {filename}"
 
